@@ -344,6 +344,11 @@ export async function createPost(deps: Deps, caller: Caller, input: z.infer<type
     const result = await tx(deps.db, async (c) => {
       // Serialise writers per brand so caps and duplicate checks see each other.
       await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`brand:${brand.id}`]);
+      // A concurrent call with the same key may have committed while we waited for the lock.
+      if (input.idempotency_key && !input.dry_run) {
+        const dup = await one(c, 'SELECT 1 FROM posts WHERE brand_id = $1 AND idempotency_key = $2', [brand.id, input.idempotency_key]);
+        if (dup) return { __replay: true as const };
+      }
       const locked = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [brand.id]))!;
       const p = await plan(deps, c, locked, input);
       const blocking = blockingIssues(p);
@@ -397,6 +402,7 @@ export async function createPost(deps: Deps, caller: Caller, input: z.infer<type
       return { post, targets, p };
     });
 
+    if ('__replay' in result) return (await replay())!;
     if ('__error' in result) throw result.__error;
     if ('dry_run' in result) return result;
     const { post, targets, p } = result as { post: PostRow; targets: TargetRow[]; p: Plan };
