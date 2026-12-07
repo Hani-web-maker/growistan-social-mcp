@@ -15,6 +15,7 @@ export interface Fact<T> {
   verified: boolean;
 }
 
+// VERIFY: every fact(...) below without `true` as third argument is unverified; each is listed in docs/VERIFY.md.
 const fact = <T>(value: T, source: string, verified = false): Fact<T> => ({
   value,
   source,

@@ -94,7 +94,6 @@ services:
     environment:
       SERVER_DOMAIN: ${SERVER_DOMAIN:-social.growistan.com}
       MEDIA_DOMAIN: ${MEDIA_DOMAIN:-media.growistan.com}
-      ACME_EMAIL: ${ACME_EMAIL:-}
     depends_on: [app, garage]
     logging: *logging
 

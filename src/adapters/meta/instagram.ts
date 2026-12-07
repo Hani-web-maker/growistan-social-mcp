@@ -81,6 +81,7 @@ export class InstagramAdapter implements PlatformAdapter {
     const { account, content, media } = req;
     if (media.length === 1) {
       const params: Record<string, string> = { image_url: media[0]!.url, caption: content.caption };
+      // VERIFY: image containers accept an alt_text parameter (added 2025).
       if (content.alt_text) params.alt_text = content.alt_text;
       const r = await this.g.post(
         `/${account.remoteId}/media`,
@@ -147,6 +148,7 @@ export class InstagramAdapter implements PlatformAdapter {
     );
   }
 
+  // VERIFY: the publishing cap is 50 posts / 24 h (some docs say 100); we enforce 50 and also read content_publishing_limit.
   private async checkQuota(account: PublishAccount): Promise<void> {
     try {
       const r = await this.g.get(

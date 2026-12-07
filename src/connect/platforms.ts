@@ -49,6 +49,7 @@ export class MetaConnect {
     u.searchParams.set('state', state);
     u.searchParams.set('response_type', 'code');
     // Facebook Login for Business uses a saved configuration instead of a scope list.
+    // VERIFY: Facebook Login for Business takes config_id in place of scope for user-token configurations.
     if (this.configId) u.searchParams.set('config_id', this.configId);
     else u.searchParams.set('scope', META_SCOPES.join(','));
     return u.toString();
@@ -60,6 +61,7 @@ export class MetaConnect {
     u1.searchParams.set('client_id', this.appId);
     u1.searchParams.set('redirect_uri', redirectUri);
     u1.searchParams.set('code', code);
+    // VERIFY: /oauth/access_token accepts client_secret in a POST form body (keeps it out of URLs and logs).
     const r1 = await this.fetchFn(u1, {
       method: 'POST',
       body: new URLSearchParams({ client_secret: this.appSecret }),
@@ -84,6 +86,7 @@ export class MetaConnect {
   }
 
   /** Pages the user manages, with Page tokens and any linked Instagram professional account. */
+  // VERIFY: Page tokens derived from a long-lived user token do not expire (stored without expiry; daily health check catches revocation).
   async listPages(userToken: string): Promise<MetaPage[]> {
     const out: MetaPage[] = [];
     const first = new URL(this.graph('/me/accounts'));

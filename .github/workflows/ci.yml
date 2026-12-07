@@ -88,7 +88,7 @@ jobs:
       - name: Smoke test through Caddy (TLS, OAuth metadata, 401 on /mcp, public media)
         run: |
           R="--resolve social.localhost:443:127.0.0.1 --resolve media.localhost:443:127.0.0.1 -sk"
-          curl $R -f https://social.localhost/health
+          curl $R -f --retry 15 --retry-delay 2 --retry-all-errors https://social.localhost/health
           curl $R -f https://social.localhost/.well-known/oauth-protected-resource/mcp | grep -q '"resource":"https://social.localhost/mcp"'
           curl $R -f https://social.localhost/.well-known/oauth-authorization-server | grep -q S256
           test "$(curl $R -o /dev/null -w '%{http_code}' -X POST https://social.localhost/mcp)" = 401

@@ -1,6 +1,4 @@
-{
-	email {$ACME_EMAIL}
-}
+# TLS certificates are obtained automatically (no ACME account email needed).
 
 {$SERVER_DOMAIN} {
 	encode zstd gzip

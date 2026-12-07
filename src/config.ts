@@ -79,6 +79,7 @@ const EnvSchema = z.object({
   META_APP_ID: optionalString,
   META_APP_SECRET: optionalString,
   META_LOGIN_CONFIG_ID: optionalString,
+  // VERIFY: Graph API v26.0 is current and supports every call we make (developers.facebook.com/docs/graph-api/changelog).
   META_GRAPH_VERSION: z
     .string()
     .regex(/^v\d+\.\d+$/)
@@ -86,6 +87,7 @@ const EnvSchema = z.object({
 
   LINKEDIN_CLIENT_ID: optionalString,
   LINKEDIN_CLIENT_SECRET: optionalString,
+  // VERIFY: LinkedIn-Version 202609 is active (versions retire after ~1 year; learn.microsoft.com/linkedin/marketing/versioning).
   LINKEDIN_API_VERSION: z
     .string()
     .regex(/^\d{6}$/)

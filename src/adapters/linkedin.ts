@@ -20,6 +20,7 @@ import {
  */
 
 const API = 'https://api.linkedin.com/rest';
+// VERIFY: the little-text reserved set; '#' outside a hashtag template is left as is.
 const RESERVED = /[\\|{}@[\]()<>*_~]/g;
 
 /**
@@ -212,6 +213,7 @@ export class LinkedInAdapter implements PlatformAdapter {
    * Self-serve apps cannot list a member's posts (r_member_social is restricted), so after a
    * crash in the publish call we cannot prove either way: a human checks (needs_review).
    */
+  // VERIFY: self-serve apps cannot read member posts (r_member_social restricted), so reconcile after a crash returns unknown.
   async reconcile(req: PublishRequest): Promise<ReconcileResult> {
     if (typeof req.checkpoint.post_urn === 'string')
       return { state: 'published', result: await this.finish(req, req.checkpoint.post_urn) };

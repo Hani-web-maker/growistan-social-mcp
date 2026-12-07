@@ -174,6 +174,7 @@ export class FacebookAdapter implements PlatformAdapter {
   }
 }
 
+// VERIFY: the Pages photo endpoint has no documented alt-text field, so alt_text is not sent to Facebook.
 async function photoForm(
   m: PublishRequest['media'][number],
   caption: string,
