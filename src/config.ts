@@ -1,0 +1,120 @@
+import { z } from 'zod';
+
+const bool = z
+  .enum(['true', 'false', '1', '0', ''])
+  .default('false')
+  .transform((v) => v === 'true' || v === '1');
+
+const csv = z
+  .string()
+  .default('')
+  .transform((v) =>
+    v
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+
+const optionalString = z
+  .string()
+  .optional()
+  .transform((v) => (v && v.trim() ? v.trim() : undefined));
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().positive().default(3000),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /** Public origin of this server, no trailing slash, e.g. https://social.growistan.com */
+  PUBLIC_BASE_URL: z
+    .string()
+    .url()
+    .transform((v) => v.replace(/\/+$/, '')),
+
+  DATABASE_URL: z.string().min(1),
+  REDIS_URL: optionalString,
+
+  /** Comma-separated `id:base64key` pairs. Each key is 32 random bytes. */
+  ENCRYPTION_KEYS: z.string().min(1),
+  /** Key id used for new ciphertexts; the others stay readable for rotation. */
+  ENCRYPTION_ACTIVE_KEY_ID: z.string().min(1),
+  /** Secret for signing cookies and CSRF tokens (≥ 32 chars). */
+  SESSION_SECRET: z.string().min(32),
+
+  ALLOWED_GOOGLE_EMAILS: csv,
+  GOOGLE_CLIENT_ID: optionalString,
+  GOOGLE_CLIENT_SECRET: optionalString,
+
+  /** Redirect URIs an MCP client may register (exact), plus loopback is always allowed. */
+  OAUTH_ALLOWED_REDIRECT_URIS: csv.default(
+    'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback',
+  ),
+  OAUTH_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).default(3600),
+  OAUTH_REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).default(30),
+
+  S3_ENDPOINT: optionalString,
+  S3_REGION: z.string().default('garage'),
+  S3_ACCESS_KEY_ID: optionalString,
+  S3_SECRET_ACCESS_KEY: optionalString,
+  S3_FORCE_PATH_STYLE: bool,
+  S3_BUCKET_PRIVATE: z.string().default('growistan-media-private'),
+  S3_BUCKET_PUBLIC: z.string().default('media.growistan.com'),
+  /** Public origin that serves S3_BUCKET_PUBLIC, e.g. https://media.growistan.com */
+  MEDIA_PUBLIC_BASE_URL: z
+    .string()
+    .url()
+    .transform((v) => v.replace(/\/+$/, '')),
+  MEDIA_MAX_IMAGE_BYTES: z.coerce.number().int().positive().default(30 * 1024 * 1024),
+  MEDIA_MAX_VIDEO_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(1024 * 1024 * 1024),
+
+  META_APP_ID: optionalString,
+  META_APP_SECRET: optionalString,
+  META_LOGIN_CONFIG_ID: optionalString,
+  META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v26.0'),
+
+  LINKEDIN_CLIENT_ID: optionalString,
+  LINKEDIN_CLIENT_SECRET: optionalString,
+  LINKEDIN_API_VERSION: z.string().regex(/^\d{6}$/).default('202609'),
+
+  /** Engage the global kill switch from the environment (cannot be cleared by Claude). */
+  GLOBAL_KILL_SWITCH: bool,
+  /** Enables the `mock` platform for demos and end-to-end tests. Never in production. */
+  ENABLE_MOCK_PLATFORM: bool,
+
+  MCP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(120),
+  WORKER_POLL_MS: z.coerce.number().int().min(250).default(5000),
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),
+
+  SMTP_URL: optionalString,
+  ALERT_EMAIL_TO: optionalString,
+  ALERT_EMAIL_FROM: z.string().default('alerts@growistan.com'),
+});
+
+export type Config = z.infer<typeof EnvSchema>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const parsed = EnvSchema.safeParse(env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  - ${i.path.join('.')}: ${i.message}`);
+    throw new Error(`Invalid environment configuration:\n${issues.join('\n')}`);
+  }
+  const cfg = parsed.data;
+  if (cfg.NODE_ENV === 'production') {
+    if (cfg.ENABLE_MOCK_PLATFORM) throw new Error('ENABLE_MOCK_PLATFORM must be false in production.');
+    if (!cfg.PUBLIC_BASE_URL.startsWith('https://')) {
+      throw new Error('PUBLIC_BASE_URL must be https:// in production.');
+    }
+    if (cfg.ALLOWED_GOOGLE_EMAILS.length === 0) {
+      throw new Error('ALLOWED_GOOGLE_EMAILS must list at least one approver in production.');
+    }
+  }
+  return cfg;
+}
+
+/** The MCP resource URL. Must equal what the user types into Claude, exactly. */
+export function mcpResourceUrl(cfg: Pick<Config, 'PUBLIC_BASE_URL'>): string {
+  return `${cfg.PUBLIC_BASE_URL}/mcp`;
+}

@@ -1,0 +1,5 @@
+dist
+coverage
+vendor
+pnpm-lock.yaml
+node_modules
