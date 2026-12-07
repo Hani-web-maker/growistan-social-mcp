@@ -22,8 +22,15 @@ export const MediaSourceSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('drive_file'), file_id: z.string().regex(/^[A-Za-z0-9_-]{10,200}$/) }),
   z.object({
     type: z.literal('drive_folder'),
-    folder_id: z.string().regex(/^[A-Za-z0-9_-]{10,200}$/).optional(),
-    path: z.string().max(500).optional().describe('Folder path from My Drive root, e.g. "Social/Photos".'),
+    folder_id: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{10,200}$/)
+      .optional(),
+    path: z
+      .string()
+      .max(500)
+      .optional()
+      .describe('Folder path from My Drive root, e.g. "Social/Photos".'),
     pick: z.enum(['latest', 'all']).default('latest'),
     limit: z.number().int().min(1).max(20).default(1),
   }),
@@ -78,9 +85,15 @@ export function mediaView(m: MediaRow): Record<string, unknown> {
 }
 
 async function driveFor(deps: Deps, brandId: string): Promise<DriveClient> {
-  const acc = (await listAccounts(deps.db, brandId)).find((a) => a.platform === 'google_drive' && a.status === 'active');
+  const acc = (await listAccounts(deps.db, brandId)).find(
+    (a) => a.platform === 'google_drive' && a.status === 'active',
+  );
   if (!acc) {
-    throw new ToolError('drive_not_connected', 'This brand has no Google Drive connected.', 'Call get_connect_link with platform="google_drive" and open the link with the Drive owner account.');
+    throw new ToolError(
+      'drive_not_connected',
+      'This brand has no Google Drive connected.',
+      'Call get_connect_link with platform="google_drive" and open the link with the Drive owner account.',
+    );
   }
   return new DriveClient(await accessToken(deps, acc), deps.fetchFn);
 }
@@ -103,28 +116,66 @@ export async function importMedia(
 
   if (src.type === 'url') {
     const d = await safeFetch(src.url, { maxBytes });
-    incoming.push({ body: d.body, source: { type: 'url', url: d.finalUrl }, filename: new URL(d.finalUrl).pathname.split('/').pop() || undefined });
+    incoming.push({
+      body: d.body,
+      source: { type: 'url', url: d.finalUrl },
+      filename: new URL(d.finalUrl).pathname.split('/').pop() || undefined,
+    });
   } else if (src.type === 'base64') {
     const clean = src.data.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new ToolError('invalid_base64', 'data is not valid base64.', 'Send the raw base64 of the file (a data: URL prefix is fine).');
-    incoming.push({ body: Buffer.from(clean, 'base64'), source: { type: 'base64' }, ...(src.filename ? { filename: src.filename } : {}) });
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean))
+      throw new ToolError(
+        'invalid_base64',
+        'data is not valid base64.',
+        'Send the raw base64 of the file (a data: URL prefix is fine).',
+      );
+    incoming.push({
+      body: Buffer.from(clean, 'base64'),
+      source: { type: 'base64' },
+      ...(src.filename ? { filename: src.filename } : {}),
+    });
   } else if (src.type === 'drive_file') {
     const drive = await driveFor(deps, brand.id);
     const meta = await drive.getFile(src.file_id);
-    incoming.push({ body: await drive.download(src.file_id, maxBytes), source: { type: 'drive_file', file_id: src.file_id, name: meta.name }, filename: meta.name });
+    incoming.push({
+      body: await drive.download(src.file_id, maxBytes),
+      source: { type: 'drive_file', file_id: src.file_id, name: meta.name },
+      filename: meta.name,
+    });
   } else {
-    if (!src.folder_id && !src.path) throw new ToolError('missing_folder', 'drive_folder needs folder_id or path.', 'Pass path: "Social/Photos" or the folder_id.');
+    if (!src.folder_id && !src.path)
+      throw new ToolError(
+        'missing_folder',
+        'drive_folder needs folder_id or path.',
+        'Pass path: "Social/Photos" or the folder_id.',
+      );
     const drive = await driveFor(deps, brand.id);
     const folderId = src.folder_id ?? (await drive.resolveFolderPath(src.path!));
     const files = await drive.listMedia(folderId, src.pick === 'latest' ? src.limit : 20);
-    if (files.length === 0) throw new ToolError('drive_folder_empty', 'No images or videos in that Drive folder.', 'Upload media to the folder first.');
+    if (files.length === 0)
+      throw new ToolError(
+        'drive_folder_empty',
+        'No images or videos in that Drive folder.',
+        'Upload media to the folder first.',
+      );
     for (const f of files.slice(0, src.pick === 'latest' ? src.limit : 20)) {
-      incoming.push({ body: await drive.download(f.id, maxBytes), source: { type: 'drive_file', file_id: f.id, name: f.name, folder_id: folderId, created_time: f.createdTime }, filename: f.name });
+      incoming.push({
+        body: await drive.download(f.id, maxBytes),
+        source: {
+          type: 'drive_file',
+          file_id: f.id,
+          name: f.name,
+          folder_id: folderId,
+          created_time: f.createdTime,
+        },
+        filename: f.name,
+      });
     }
   }
 
   const out: Record<string, unknown>[] = [];
-  for (const item of incoming) out.push(await storeOne(deps, caller, brand.id, item, input.tags ?? [], input.alt_text));
+  for (const item of incoming)
+    out.push(await storeOne(deps, caller, brand.id, item, input.tags ?? [], input.alt_text));
   return { brand_id: brand.id, media: out };
 }
 
@@ -136,12 +187,23 @@ async function storeOne(
   tags: string[],
   alt?: string,
 ): Promise<Record<string, unknown>> {
-  if (item.body.length === 0) throw new ToolError('empty_file', 'The file is empty.', 'Check the source.');
+  if (item.body.length === 0)
+    throw new ToolError('empty_file', 'The file is empty.', 'Check the source.');
   const p = await probe(item.body);
-  const limit = p.kind === 'image' ? deps.cfg.MEDIA_MAX_IMAGE_BYTES : deps.cfg.MEDIA_MAX_VIDEO_BYTES;
-  if (item.body.length > limit) throw new ToolError('media_too_large', `This ${p.kind} is larger than ${Math.floor(limit / 1048576)} MB.`, 'Use a smaller file.');
+  const limit =
+    p.kind === 'image' ? deps.cfg.MEDIA_MAX_IMAGE_BYTES : deps.cfg.MEDIA_MAX_VIDEO_BYTES;
+  if (item.body.length > limit)
+    throw new ToolError(
+      'media_too_large',
+      `This ${p.kind} is larger than ${Math.floor(limit / 1048576)} MB.`,
+      'Use a smaller file.',
+    );
   const hash = sha256Hex(item.body);
-  const existing = await one<MediaRow>(deps.db, 'SELECT * FROM media WHERE brand_id = $1 AND sha256 = $2', [brandId, hash]);
+  const existing = await one<MediaRow>(
+    deps.db,
+    'SELECT * FROM media WHERE brand_id = $1 AND sha256 = $2',
+    [brandId, hash],
+  );
   if (existing) return { ...mediaView(existing), deduplicated: true };
 
   const id = randomUUID();
@@ -152,16 +214,46 @@ async function storeOne(
     `INSERT INTO media (id, brand_id, kind, mime, width, height, duration_ms, bytes, sha256, storage_key, source, filename, tags, alt_text, probe)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
      ON CONFLICT (brand_id, sha256) DO UPDATE SET tags = media.tags RETURNING *`,
-    [id, brandId, p.kind, p.mime, p.width, p.height, p.durationMs ?? null, item.body.length, hash, key, JSON.stringify(item.source), item.filename ?? null, tags, alt ?? null, JSON.stringify(p.details)],
+    [
+      id,
+      brandId,
+      p.kind,
+      p.mime,
+      p.width,
+      p.height,
+      p.durationMs ?? null,
+      item.body.length,
+      hash,
+      key,
+      JSON.stringify(item.source),
+      item.filename ?? null,
+      tags,
+      alt ?? null,
+      JSON.stringify(p.details),
+    ],
   );
-  await audit(deps.db, { brandId, actor: caller.actor, action: 'media.import', target: row!.id, result: 'ok', detail: { source: item.source.type, kind: p.kind, bytes: item.body.length } });
+  await audit(deps.db, {
+    brandId,
+    actor: caller.actor,
+    action: 'media.import',
+    target: row!.id,
+    result: 'ok',
+    detail: { source: item.source.type, kind: p.kind, bytes: item.body.length },
+  });
   return mediaView(row!);
 }
 
 export async function listMedia(
   deps: Deps,
   caller: Caller,
-  input: { brand: string; tag?: string; unused?: boolean; kind?: 'image' | 'video'; cursor?: string; limit?: number },
+  input: {
+    brand: string;
+    tag?: string;
+    unused?: boolean;
+    kind?: 'image' | 'video';
+    cursor?: string;
+    limit?: number;
+  },
 ): Promise<Record<string, unknown>> {
   const brand = await requireBrand(deps, caller, input.brand);
   const limit = Math.min(input.limit ?? 20, 50);
@@ -179,21 +271,41 @@ export async function listMedia(
   const page = rows.slice(0, limit);
   return {
     media: page.map(mediaView),
-    next_cursor: rows.length > limit ? Buffer.from(page[page.length - 1]!.created_at.toISOString()).toString('base64url') : null,
+    next_cursor:
+      rows.length > limit
+        ? Buffer.from(page[page.length - 1]!.created_at.toISOString()).toString('base64url')
+        : null,
   };
 }
 
-export async function requireMedia(deps: Deps, brandId: string, ids: string[]): Promise<MediaRow[]> {
+export async function requireMedia(
+  deps: Deps,
+  brandId: string,
+  ids: string[],
+): Promise<MediaRow[]> {
   if (ids.length === 0) return [];
-  const rows = await many<MediaRow>(deps.db, 'SELECT * FROM media WHERE brand_id = $1 AND id = ANY($2::uuid[])', [brandId, ids]);
+  const rows = await many<MediaRow>(
+    deps.db,
+    'SELECT * FROM media WHERE brand_id = $1 AND id = ANY($2::uuid[])',
+    [brandId, ids],
+  );
   const byId = new Map(rows.map((r) => [r.id, r]));
   const missing = ids.filter((i) => !byId.has(i));
-  if (missing.length) throw new ToolError('media_not_found', `Media not found for this brand: ${missing.join(', ')}.`, 'Call import_media first, or list_media to find ids.');
+  if (missing.length)
+    throw new ToolError(
+      'media_not_found',
+      `Media not found for this brand: ${missing.join(', ')}.`,
+      'Call import_media first, or list_media to find ids.',
+    );
   return ids.map((i) => byId.get(i)!);
 }
 
 /** Create (or reuse) the rendition of `m` for `platform` under the current rules version. */
-export async function ensureRendition(deps: Deps, m: MediaRow, platform: string): Promise<RenditionRow> {
+export async function ensureRendition(
+  deps: Deps,
+  m: MediaRow,
+  platform: string,
+): Promise<RenditionRow> {
   const existing = await one<RenditionRow>(
     deps.db,
     'SELECT * FROM media_renditions WHERE media_id = $1 AND platform = $2 AND rules_version = $3',
@@ -201,7 +313,11 @@ export async function ensureRendition(deps: Deps, m: MediaRow, platform: string)
   );
   if (existing) return existing;
   if (m.kind !== 'image') {
-    throw new ToolError('video_not_supported_yet', 'Video renditions are not enabled yet (Phase 1 hardening).', 'Use images for now.');
+    throw new ToolError(
+      'video_not_supported_yet',
+      'Video renditions are not enabled yet (Phase 1 hardening).',
+      'Use images for now.',
+    );
   }
   const original = await deps.storage.getPrivate(m.storage_key);
   const r = await imageRendition(original, rulesFor(platform).image);
@@ -212,12 +328,27 @@ export async function ensureRendition(deps: Deps, m: MediaRow, platform: string)
     `INSERT INTO media_renditions (media_id, brand_id, platform, rules_version, storage_key, public_url, mime, width, height, bytes, changes)
      VALUES ($1,$2,$3,$4,$5,$6,'image/jpeg',$7,$8,$9,$10)
      ON CONFLICT (media_id, platform, rules_version) DO NOTHING RETURNING *`,
-    [m.id, m.brand_id, platform, RULES_VERSION, key, url, r.width, r.height, r.bytes, JSON.stringify(r.changes)],
+    [
+      m.id,
+      m.brand_id,
+      platform,
+      RULES_VERSION,
+      key,
+      url,
+      r.width,
+      r.height,
+      r.bytes,
+      JSON.stringify(r.changes),
+    ],
   );
   if (row) return row;
   // Another worker made it at the same moment: use theirs, drop ours.
   await deps.storage.deletePublic(key).catch(() => undefined);
-  return (await one<RenditionRow>(deps.db, 'SELECT * FROM media_renditions WHERE media_id = $1 AND platform = $2 AND rules_version = $3', [m.id, platform, RULES_VERSION]))!;
+  return (await one<RenditionRow>(
+    deps.db,
+    'SELECT * FROM media_renditions WHERE media_id = $1 AND platform = $2 AND rules_version = $3',
+    [m.id, platform, RULES_VERSION],
+  ))!;
 }
 
 export async function prepareMedia(
@@ -230,16 +361,43 @@ export async function prepareMedia(
   const results: Record<string, unknown>[] = [];
   for (const platform of input.platforms) {
     rulesFor(platform);
-    const issues = validateForPlatform(platform, { caption: '' }, [{ id: m!.id, kind: m!.kind, mime: m!.mime, width: m!.width, height: m!.height, bytes: Number(m!.bytes) }])
-      .filter((i) => i.media_id);
+    const issues = validateForPlatform(platform, { caption: '' }, [
+      {
+        id: m!.id,
+        kind: m!.kind,
+        mime: m!.mime,
+        width: m!.width,
+        height: m!.height,
+        bytes: Number(m!.bytes),
+      },
+    ]).filter((i) => i.media_id);
     const blocking = issues.filter((i) => i.severity === 'error');
     if (blocking.length) {
-      results.push({ platform, ok: false, cannot_fix: blocking.map((i) => ({ code: i.code, message: i.message, fix: i.fix })) });
+      results.push({
+        platform,
+        ok: false,
+        cannot_fix: blocking.map((i) => ({ code: i.code, message: i.message, fix: i.fix })),
+      });
       continue;
     }
     const r = await ensureRendition(deps, m!, platform);
-    results.push({ platform, ok: true, preview_url: r.public_url, width: r.width, height: r.height, bytes: Number(r.bytes), changes: r.changes });
+    results.push({
+      platform,
+      ok: true,
+      preview_url: r.public_url,
+      width: r.width,
+      height: r.height,
+      bytes: Number(r.bytes),
+      changes: r.changes,
+    });
   }
-  await audit(deps.db, { brandId: brand.id, actor: caller.actor, action: 'media.prepare', target: m!.id, result: 'ok', detail: { platforms: input.platforms } });
+  await audit(deps.db, {
+    brandId: brand.id,
+    actor: caller.actor,
+    action: 'media.prepare',
+    target: m!.id,
+    result: 'ok',
+    detail: { platforms: input.platforms },
+  });
   return { media_id: m!.id, renditions: results };
 }

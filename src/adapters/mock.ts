@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { AdapterError, type PlatformAdapter, type PublishRequest, type PublishResult, type ReconcileResult } from './types.js';
+import {
+  AdapterError,
+  type PlatformAdapter,
+  type PublishRequest,
+  type PublishResult,
+  type ReconcileResult,
+} from './types.js';
 
 /**
  * Test platform (ENABLE_MOCK_PLATFORM=true only). Records what it "published" in memory.
@@ -13,11 +19,26 @@ export class MockAdapter implements PlatformAdapter {
   constructor(private readonly baseUrl: string) {}
 
   async publish(req: PublishRequest): Promise<PublishResult> {
-    if (typeof req.checkpoint.post_id === 'string') return { remoteId: req.checkpoint.post_id, url: `${this.baseUrl}/mock/${req.checkpoint.post_id}` };
+    if (typeof req.checkpoint.post_id === 'string')
+      return {
+        remoteId: req.checkpoint.post_id,
+        url: `${this.baseUrl}/mock/${req.checkpoint.post_id}`,
+      };
     const c = req.content.caption;
-    if (/#fatal\b/i.test(c)) throw new AdapterError('invalid', 'Mock: permanent failure (#fatal in caption).', 'Remove #fatal.');
-    if (/#authfail\b/i.test(c)) throw new AdapterError('auth', 'Mock: token revoked (#authfail).', 'Reconnect the account.');
-    if (/#fail\b/i.test(c)) throw new AdapterError('retryable', 'Mock: temporary failure (#fail in caption).', 'Will retry.');
+    if (/#fatal\b/i.test(c))
+      throw new AdapterError(
+        'invalid',
+        'Mock: permanent failure (#fatal in caption).',
+        'Remove #fatal.',
+      );
+    if (/#authfail\b/i.test(c))
+      throw new AdapterError('auth', 'Mock: token revoked (#authfail).', 'Reconnect the account.');
+    if (/#fail\b/i.test(c))
+      throw new AdapterError(
+        'retryable',
+        'Mock: temporary failure (#fail in caption).',
+        'Will retry.',
+      );
     for (const m of req.media) await m.load();
     await req.saveCheckpoint({ publish_call_at: new Date().toISOString() });
     const id = `mock_${randomBytes(6).toString('hex')}`;
@@ -27,7 +48,8 @@ export class MockAdapter implements PlatformAdapter {
   }
 
   async reconcile(req: PublishRequest): Promise<ReconcileResult> {
-    if (typeof req.checkpoint.post_id === 'string') return { state: 'published', result: { remoteId: req.checkpoint.post_id } };
+    if (typeof req.checkpoint.post_id === 'string')
+      return { state: 'published', result: { remoteId: req.checkpoint.post_id } };
     if (!req.checkpoint.publish_call_at) return { state: 'not_published' };
     return { state: 'unknown', reason: 'Mock crash after the publish call.' };
   }

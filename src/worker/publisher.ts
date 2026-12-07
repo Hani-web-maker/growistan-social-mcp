@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { Deps } from '../context.js';
-import { audit, getGlobalKill, markAccountError, one, type AccountRow, type BrandRow } from '../db/repo.js';
+import {
+  audit,
+  getGlobalKill,
+  markAccountError,
+  one,
+  type AccountRow,
+  type BrandRow,
+} from '../db/repo.js';
 import { AdapterError, type PublishRequest, type PublishResult } from '../adapters/types.js';
 import type { Actor } from '../domain.js';
 import type { Alerter } from '../lib/alerts.js';
@@ -34,7 +41,8 @@ export class Publisher {
   constructor(
     private readonly deps: Deps,
     private readonly alert: Alerter,
-    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+    private readonly sleep: (ms: number) => Promise<void> = (ms) =>
+      new Promise((r) => setTimeout(r, ms)),
   ) {}
 
   /** One scheduling pass. Returns how many targets were handled. */
@@ -65,7 +73,10 @@ export class Publisher {
   }
 
   private async update(t: TargetRow, sql: string, params: unknown[]): Promise<void> {
-    const r = await this.deps.db.query(`UPDATE post_targets SET ${sql}, updated_at = now() WHERE id = $1 AND lease_owner = $2`, [t.id, this.workerId, ...params]);
+    const r = await this.deps.db.query(
+      `UPDATE post_targets SET ${sql}, updated_at = now() WHERE id = $1 AND lease_owner = $2`,
+      [t.id, this.workerId, ...params],
+    );
     if (r.rowCount === 0) throw new LeaseLost();
   }
 
@@ -74,11 +85,23 @@ export class Publisher {
     const items = [];
     for (const m of media) {
       const r = await ensureRendition(this.deps, m, t.platform);
-      items.push({ mediaId: m.id, url: r.public_url, mime: r.mime, width: r.width, height: r.height, load: () => this.deps.storage.getPublic(r.storage_key) });
+      items.push({
+        mediaId: m.id,
+        url: r.public_url,
+        mime: r.mime,
+        width: r.width,
+        height: r.height,
+        load: () => this.deps.storage.getPublic(r.storage_key),
+      });
     }
     const checkpoint = { ...t.checkpoint };
     return {
-      account: { id: account.id, remoteId: account.remote_id, token: await accessToken(this.deps, account), meta: account.meta },
+      account: {
+        id: account.id,
+        remoteId: account.remote_id,
+        token: await accessToken(this.deps, account),
+        meta: account.meta,
+      },
       content: {
         caption: t.content.caption,
         ...(t.content.title ? { title: t.content.title } : {}),
@@ -102,23 +125,51 @@ export class Publisher {
     try {
       const now = this.deps.now();
       if (t.scheduled_at && now.getTime() - t.scheduled_at.getTime() > MISSED_AFTER_MS) {
-        await this.finishFailed(t, 'missed', 'missed', 'Not published: it was more than 6 hours past the scheduled time.', 'Create a new post, or call retry_post to publish it now.');
+        await this.finishFailed(
+          t,
+          'missed',
+          'missed',
+          'Not published: it was more than 6 hours past the scheduled time.',
+          'Create a new post, or call retry_post to publish it now.',
+        );
         return;
       }
-      const brand = (await one<BrandRow>(this.deps.db, 'SELECT * FROM brands WHERE id = $1', [t.brand_id]))!;
+      const brand = (await one<BrandRow>(this.deps.db, 'SELECT * FROM brands WHERE id = $1', [
+        t.brand_id,
+      ]))!;
       const kill = await getGlobalKill(this.deps.db, this.deps.cfg.GLOBAL_KILL_SWITCH);
       if (kill.on || brand.paused) {
-        await this.update(t, "status = 'scheduled', lease_owner = NULL, lease_until = NULL, next_attempt_at = $3", [new Date(now.getTime() + PAUSE_RECHECK_MS)]);
+        await this.update(
+          t,
+          "status = 'scheduled', lease_owner = NULL, lease_until = NULL, next_attempt_at = $3",
+          [new Date(now.getTime() + PAUSE_RECHECK_MS)],
+        );
         return;
       }
-      const account = await one<AccountRow>(this.deps.db, 'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2', [t.brand_id, t.account_id]);
+      const account = await one<AccountRow>(
+        this.deps.db,
+        'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2',
+        [t.brand_id, t.account_id],
+      );
       if (!account || account.status !== 'active') {
-        await this.finishFailed(t, 'failed', 'account_needs_reconnect', `The ${t.platform} account needs to be reconnected.`, `get_connect_link for ${t.platform}, then retry_post.`);
+        await this.finishFailed(
+          t,
+          'failed',
+          'account_needs_reconnect',
+          `The ${t.platform} account needs to be reconnected.`,
+          `get_connect_link for ${t.platform}, then retry_post.`,
+        );
         return;
       }
       const adapter = this.deps.adapters.get(t.platform);
       if (!adapter) {
-        await this.finishFailed(t, 'failed', 'platform_disabled', `Publishing to ${t.platform} is disabled on this server.`, 'Contact an admin.');
+        await this.finishFailed(
+          t,
+          'failed',
+          'platform_disabled',
+          `Publishing to ${t.platform} is disabled on this server.`,
+          'Contact an admin.',
+        );
         return;
       }
       const req = await this.request(t, account);
@@ -130,11 +181,18 @@ export class Publisher {
         log.warn('lease lost; another worker owns this target now');
         return;
       }
-      await this.handleError(t, err).catch((e: unknown) => log.error({ err: e }, 'could not record publish error'));
+      await this.handleError(t, err).catch((e: unknown) =>
+        log.error({ err: e }, 'could not record publish error'),
+      );
     }
   }
 
-  private async finishPublished(t: TargetRow, account: AccountRow, result: PublishResult, checkpoint: Record<string, unknown>): Promise<void> {
+  private async finishPublished(
+    t: TargetRow,
+    account: AccountRow,
+    result: PublishResult,
+    checkpoint: Record<string, unknown>,
+  ): Promise<void> {
     const now = this.deps.now();
     const cp = { ...checkpoint, ...(result.warnings?.length ? { warnings: result.warnings } : {}) };
     await this.update(
@@ -142,32 +200,80 @@ export class Publisher {
       "status = 'published', remote_id = $3, remote_url = $4, published_at = $5, lease_owner = NULL, lease_until = NULL, next_attempt_at = NULL, error_code = NULL, error_message = NULL, error_fix = NULL, checkpoint = $6",
       [result.remoteId, result.url ?? null, now, JSON.stringify(cp)],
     );
-    await this.deps.db.query('UPDATE accounts SET last_published_at = $2, updated_at = now() WHERE id = $1', [account.id, now]);
+    await this.deps.db.query(
+      'UPDATE accounts SET last_published_at = $2, updated_at = now() WHERE id = $1',
+      [account.id, now],
+    );
     await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
-    await audit(this.deps.db, { brandId: t.brand_id, actor: this.actor, action: 'post.publish', target: t.id, result: 'ok', detail: { platform: t.platform, remote_id: result.remoteId, url: result.url, warnings: result.warnings } });
+    await audit(this.deps.db, {
+      brandId: t.brand_id,
+      actor: this.actor,
+      action: 'post.publish',
+      target: t.id,
+      result: 'ok',
+      detail: {
+        platform: t.platform,
+        remote_id: result.remoteId,
+        url: result.url,
+        warnings: result.warnings,
+      },
+    });
   }
 
-  private async finishFailed(t: TargetRow, status: 'failed' | 'missed' | 'needs_review', code: string, message: string, fix: string): Promise<void> {
+  private async finishFailed(
+    t: TargetRow,
+    status: 'failed' | 'missed' | 'needs_review',
+    code: string,
+    message: string,
+    fix: string,
+  ): Promise<void> {
     await this.update(
       t,
       'status = $3, error_code = $4, error_message = $5, error_fix = $6, lease_owner = NULL, lease_until = NULL, next_attempt_at = NULL',
       [status, code, message.slice(0, 2000), fix.slice(0, 1000)],
     );
     await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
-    await audit(this.deps.db, { brandId: t.brand_id, actor: this.actor, action: 'post.publish', target: t.id, result: 'error', detail: { platform: t.platform, status, code, message } });
-    await this.alert(`${t.platform} post ${status}`, `${message}\nFix: ${fix}\nTarget ${t.id} (post ${t.post_id}).`, { target: t.id });
+    await audit(this.deps.db, {
+      brandId: t.brand_id,
+      actor: this.actor,
+      action: 'post.publish',
+      target: t.id,
+      result: 'error',
+      detail: { platform: t.platform, status, code, message },
+    });
+    await this.alert(
+      `${t.platform} post ${status}`,
+      `${message}\nFix: ${fix}\nTarget ${t.id} (post ${t.post_id}).`,
+      { target: t.id },
+    );
   }
 
   private async handleError(t: TargetRow, err: unknown): Promise<void> {
     const now = this.deps.now();
     let e: AdapterError;
     if (err instanceof AdapterError) e = err;
-    else if (err instanceof ToolError) e = new AdapterError('invalid', err.message, err.fix ?? 'Fix the post and retry_post.', undefined, err.code);
-    else e = new AdapterError('retryable', `Internal error: ${(err as Error).message}`, 'Will retry automatically.');
+    else if (err instanceof ToolError)
+      e = new AdapterError(
+        'invalid',
+        err.message,
+        err.fix ?? 'Fix the post and retry_post.',
+        undefined,
+        err.code,
+      );
+    else
+      e = new AdapterError(
+        'retryable',
+        `Internal error: ${(err as Error).message}`,
+        'Will retry automatically.',
+      );
 
     if (e.kind === 'defer' || e.kind === 'rate_limited') {
       const at = new Date(now.getTime() + (e.retryAfterMs ?? 60_000));
-      await this.update(t, "status = 'retry_wait', next_attempt_at = $3, error_code = $4, error_message = $5, error_fix = $6, lease_owner = NULL, lease_until = NULL", [at, e.code ?? e.kind, e.message, e.fix]);
+      await this.update(
+        t,
+        "status = 'retry_wait', next_attempt_at = $3, error_code = $4, error_message = $5, error_fix = $6, lease_owner = NULL, lease_until = NULL",
+        [at, e.code ?? e.kind, e.message, e.fix],
+      );
       await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
       return;
     }
@@ -175,13 +281,36 @@ export class Publisher {
       const attempts = t.attempts + 1;
       if (attempts <= RETRY_DELAYS_MS.length) {
         const at = new Date(now.getTime() + RETRY_DELAYS_MS[attempts - 1]!);
-        await this.update(t, "status = 'retry_wait', attempts = $3, next_attempt_at = $4, error_code = $5, error_message = $6, error_fix = $7, lease_owner = NULL, lease_until = NULL", [attempts, at, e.code ?? 'retryable', e.message, `Retrying automatically at ${at.toISOString()}.`]);
+        await this.update(
+          t,
+          "status = 'retry_wait', attempts = $3, next_attempt_at = $4, error_code = $5, error_message = $6, error_fix = $7, lease_owner = NULL, lease_until = NULL",
+          [
+            attempts,
+            at,
+            e.code ?? 'retryable',
+            e.message,
+            `Retrying automatically at ${at.toISOString()}.`,
+          ],
+        );
         await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
-        await audit(this.deps.db, { brandId: t.brand_id, actor: this.actor, action: 'post.publish', target: t.id, result: 'error', detail: { platform: t.platform, retry_at: at, attempt: attempts, message: e.message } });
+        await audit(this.deps.db, {
+          brandId: t.brand_id,
+          actor: this.actor,
+          action: 'post.publish',
+          target: t.id,
+          result: 'error',
+          detail: { platform: t.platform, retry_at: at, attempt: attempts, message: e.message },
+        });
         return;
       }
       await this.update(t, 'attempts = $3', [attempts]);
-      await this.finishFailed(t, 'failed', e.code ?? 'retries_exhausted', `${e.message} (gave up after ${attempts} attempts)`, 'Check the platform status, then retry_post.');
+      await this.finishFailed(
+        t,
+        'failed',
+        e.code ?? 'retries_exhausted',
+        `${e.message} (gave up after ${attempts} attempts)`,
+        'Check the platform status, then retry_post.',
+      );
       return;
     }
     if (e.needsReconnect) {
@@ -205,26 +334,49 @@ export class Publisher {
     for (const t of r.rows) {
       const log = this.deps.log.child({ target: t.id, platform: t.platform });
       try {
-        const account = await one<AccountRow>(this.deps.db, 'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2', [t.brand_id, t.account_id]);
+        const account = await one<AccountRow>(
+          this.deps.db,
+          'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2',
+          [t.brand_id, t.account_id],
+        );
         const adapter = this.deps.adapters.get(t.platform);
         if (!account || !adapter) {
-          await this.finishFailed(t, 'needs_review', 'reconcile_impossible', 'The server stopped mid-publish and the account/platform is gone, so we cannot check.', 'Check the platform by hand.');
+          await this.finishFailed(
+            t,
+            'needs_review',
+            'reconcile_impossible',
+            'The server stopped mid-publish and the account/platform is gone, so we cannot check.',
+            'Check the platform by hand.',
+          );
           continue;
         }
         const outcome = await adapter.reconcile(await this.request(t, account));
         if (outcome.state === 'published') {
           await this.finishPublished(t, account, outcome.result, t.checkpoint);
         } else if (outcome.state === 'not_published') {
-          await this.update(t, "status = 'retry_wait', attempts = attempts + 1, next_attempt_at = $3, lease_owner = NULL, lease_until = NULL", [now]);
+          await this.update(
+            t,
+            "status = 'retry_wait', attempts = attempts + 1, next_attempt_at = $3, lease_owner = NULL, lease_until = NULL",
+            [now],
+          );
           await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
         } else {
-          await this.finishFailed(t, 'needs_review', 'outcome_unknown', `The server stopped mid-publish. ${outcome.reason}`, 'Check the platform. If the post is not there, call retry_post with confirm_not_published: true.');
+          await this.finishFailed(
+            t,
+            'needs_review',
+            'outcome_unknown',
+            `The server stopped mid-publish. ${outcome.reason}`,
+            'Check the platform. If the post is not there, call retry_post with confirm_not_published: true.',
+          );
         }
         log.warn({ outcome: outcome.state }, 'reconciled an interrupted publish');
       } catch (err) {
         if (err instanceof LeaseLost) continue;
         log.error({ err }, 'reconcile failed; will try again');
-        await this.deps.db.query('UPDATE post_targets SET lease_owner = NULL, lease_until = $3 WHERE id = $1 AND lease_owner = $2', [t.id, this.workerId, new Date(now.getTime() + 2 * 60_000)]);
+        await this.deps.db.query(
+          'UPDATE post_targets SET lease_owner = NULL, lease_until = $3 WHERE id = $1 AND lease_owner = $2',
+          [t.id, this.workerId, new Date(now.getTime() + 2 * 60_000)],
+        );
       }
     }
     return r.rows.length;

@@ -236,6 +236,7 @@ CREATE TABLE oauth_codes (
   redirect_uri   text NOT NULL,
   scopes         text[] NOT NULL DEFAULT '{}',
   resource       text,
+  family_id      uuid NOT NULL,
   expires_at     timestamptz NOT NULL,
   used_at        timestamptz,
   created_at     timestamptz NOT NULL DEFAULT now()

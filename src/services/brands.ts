@@ -17,11 +17,17 @@ export const BrandKitSchema = z
       .object({ primary: hex, secondary: hex, accent: hex, text: hex, background: hex })
       .partial()
       .optional(),
-    fonts: z.object({ heading: z.string().max(80), body: z.string().max(80) }).partial().optional(),
+    fonts: z
+      .object({ heading: z.string().max(80), body: z.string().max(80) })
+      .partial()
+      .optional(),
     voice: z.string().max(2000).optional(),
     do_words: z.array(z.string().max(100)).max(200).optional(),
     dont_words: z.array(z.string().max(100)).max(200).optional(),
-    default_hashtags: z.array(z.string().regex(/^#?[\p{L}\p{N}_]{1,100}$/u)).max(30).optional(),
+    default_hashtags: z
+      .array(z.string().regex(/^#?[\p{L}\p{N}_]{1,100}$/u))
+      .max(30)
+      .optional(),
     cta: z.string().max(300).optional(),
   })
   .strict();
@@ -39,13 +45,26 @@ export const ProfileSchema = z
 
 export const UpsertBrandInput = z.object({
   brand: z.string().optional().describe('Existing brand id or slug to update. Omit to create.'),
-  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/).optional().describe('Short id, e.g. "growistan". Required when creating.'),
+  slug: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]{1,62}$/)
+    .optional()
+    .describe('Short id, e.g. "growistan". Required when creating.'),
   name: z.string().min(1).max(200).optional(),
-  timezone: z.string().optional().describe('IANA zone, e.g. "Asia/Karachi". Required when creating.'),
+  timezone: z
+    .string()
+    .optional()
+    .describe('IANA zone, e.g. "Asia/Karachi". Required when creating.'),
   profile: ProfileSchema.optional(),
   brand_kit: BrandKitSchema.optional(),
-  posting_slots: z.array(SlotSchema).max(50).optional().describe('Local posting times; days 1=Mon … 7=Sun.'),
-  policy: PolicySchema.partial().optional().describe('Initial policy when creating. Loosening beyond defaults needs human approval.'),
+  posting_slots: z
+    .array(SlotSchema)
+    .max(50)
+    .optional()
+    .describe('Local posting times; days 1=Mon … 7=Sun.'),
+  policy: PolicySchema.partial()
+    .optional()
+    .describe('Initial policy when creating. Loosening beyond defaults needs human approval.'),
   idempotency_key: z.string().min(8).max(200).optional(),
   dry_run: z.boolean().optional(),
 });
@@ -57,7 +76,11 @@ export function policyOf(b: BrandRow): Policy {
 export async function requireBrand(deps: Deps, caller: Caller, ref: string): Promise<BrandRow> {
   const b = await findBrand(deps.db, ref);
   if (!b || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(b.id))) {
-    throw new ToolError('brand_not_found', `Brand "${ref}" was not found (or you cannot access it).`, 'Call list_brands to see brands and their ids/slugs.');
+    throw new ToolError(
+      'brand_not_found',
+      `Brand "${ref}" was not found (or you cannot access it).`,
+      'Call list_brands to see brands and their ids/slugs.',
+    );
   }
   return b;
 }
@@ -97,15 +120,31 @@ export async function upsertBrand(
   if (input.timezone) assertTimeZone(input.timezone);
   if (!input.brand) {
     if (!input.slug || !input.name || !input.timezone) {
-      throw new ToolError('missing_fields', 'Creating a brand needs slug, name and timezone.', 'Pass slug, name and timezone (e.g. "Asia/Karachi").');
+      throw new ToolError(
+        'missing_fields',
+        'Creating a brand needs slug, name and timezone.',
+        'Pass slug, name and timezone (e.g. "Asia/Karachi").',
+      );
     }
     if (caller.brandAccess !== 'all') {
-      throw new ToolError('forbidden', 'Only Growistan admins can create brands.', 'Ask an admin to create the brand.');
+      throw new ToolError(
+        'forbidden',
+        'Only Growistan admins can create brands.',
+        'Ask an admin to create the brand.',
+      );
     }
     if (await findBrand(deps.db, input.slug)) {
-      throw new ToolError('slug_taken', `A brand with slug "${input.slug}" already exists.`, `Pass brand: "${input.slug}" to update it.`);
+      throw new ToolError(
+        'slug_taken',
+        `A brand with slug "${input.slug}" already exists.`,
+        `Pass brand: "${input.slug}" to update it.`,
+      );
     }
-    if (input.dry_run) return { dry_run: true, would_create: { slug: input.slug, name: input.name, timezone: input.timezone } };
+    if (input.dry_run)
+      return {
+        dry_run: true,
+        would_create: { slug: input.slug, name: input.name, timezone: input.timezone },
+      };
     const created = await tx(deps.db, async (c) => {
       const row = await one<BrandRow>(
         c,
@@ -121,7 +160,14 @@ export async function upsertBrand(
           JSON.stringify(DEFAULT_POLICY),
         ],
       );
-      await audit(c, { brandId: row!.id, actor: caller.actor, action: 'brand.create', target: row!.id, result: 'ok', after: brandView(row!, true) });
+      await audit(c, {
+        brandId: row!.id,
+        actor: caller.actor,
+        action: 'brand.create',
+        target: row!.id,
+        result: 'ok',
+        after: brandView(row!, true),
+      });
       return row!;
     });
     const out: Record<string, unknown> = { created: true, brand: brandView(created, true) };
@@ -131,10 +177,18 @@ export async function upsertBrand(
 
   const brand = await requireBrand(deps, caller, input.brand);
   if (input.policy) {
-    throw new ToolError('use_set_policy', 'Policy changes go through set_policy.', 'Call set_policy with the fields to change.');
+    throw new ToolError(
+      'use_set_policy',
+      'Policy changes go through set_policy.',
+      'Call set_policy with the fields to change.',
+    );
   }
   if (input.slug && input.slug !== brand.slug) {
-    throw new ToolError('slug_immutable', 'A brand slug cannot change.', 'Keep the slug; change the name instead.');
+    throw new ToolError(
+      'slug_immutable',
+      'A brand slug cannot change.',
+      'Keep the slug; change the name instead.',
+    );
   }
   if (input.dry_run) return { dry_run: true, would_update: brand.id };
   const updated = await tx(deps.db, async (c) => {
@@ -157,7 +211,15 @@ export async function upsertBrand(
         input.posting_slots ? JSON.stringify(input.posting_slots) : null,
       ],
     );
-    await audit(c, { brandId: brand.id, actor: caller.actor, action: 'brand.update', target: brand.id, result: 'ok', before: brandView(brand, true), after: brandView(row!, true) });
+    await audit(c, {
+      brandId: brand.id,
+      actor: caller.actor,
+      action: 'brand.update',
+      target: brand.id,
+      result: 'ok',
+      before: brandView(brand, true),
+      after: brandView(row!, true),
+    });
     return row!;
   });
   return { updated: true, brand: brandView(updated, true) };
@@ -183,8 +245,20 @@ export async function setPolicy(
 
   if (loosened.length === 0 || caller.actor.type === 'human') {
     await tx(deps.db, async (c) => {
-      await c.query('UPDATE brands SET policy = $2, updated_at = now() WHERE id = $1', [brand.id, JSON.stringify(after)]);
-      await audit(c, { brandId: brand.id, actor: caller.actor, action: 'policy.set', target: brand.id, result: 'ok', before, after, detail: { loosened, tightened } });
+      await c.query('UPDATE brands SET policy = $2, updated_at = now() WHERE id = $1', [
+        brand.id,
+        JSON.stringify(after),
+      ]);
+      await audit(c, {
+        brandId: brand.id,
+        actor: caller.actor,
+        action: 'policy.set',
+        target: brand.id,
+        result: 'ok',
+        before,
+        after,
+        detail: { loosened, tightened },
+      });
     });
     return { changed: true, applied: true, tightened, loosened, policy: after };
   }
@@ -197,7 +271,16 @@ export async function setPolicy(
       payload: { before, after, loosened, tightened },
       requestedBy: caller.actor,
     });
-    await audit(c, { brandId: brand.id, actor: caller.actor, action: 'policy.request', target: brand.id, result: 'ok', before, after, detail: { loosened, approval_id: a.id } });
+    await audit(c, {
+      brandId: brand.id,
+      actor: caller.actor,
+      action: 'policy.request',
+      target: brand.id,
+      result: 'ok',
+      before,
+      after,
+      detail: { loosened, approval_id: a.id },
+    });
     return a;
   });
   return {
@@ -206,7 +289,8 @@ export async function setPolicy(
     needs_approval: true,
     loosened,
     approval_url: approval.url,
-    message: 'This change loosens the brand policy, so a human must approve it. Share approval_url with them.',
+    message:
+      'This change loosens the brand policy, so a human must approve it. Share approval_url with them.',
   };
 }
 
@@ -218,15 +302,37 @@ export async function setPaused(
   reason?: string,
 ): Promise<Record<string, unknown>> {
   const brand = await requireBrand(deps, caller, brandRef);
-  if (!paused && brand.paused && caller.actor.type === 'claude' && brand.paused_by && !brand.paused_by.startsWith('claude:')) {
-    throw new ToolError('human_pause', `This brand was paused by ${brand.paused_by}; only a human can resume it.`, 'Ask that person to resume the brand.');
+  if (
+    !paused &&
+    brand.paused &&
+    caller.actor.type === 'claude' &&
+    brand.paused_by &&
+    !brand.paused_by.startsWith('claude:')
+  ) {
+    throw new ToolError(
+      'human_pause',
+      `This brand was paused by ${brand.paused_by}; only a human can resume it.`,
+      'Ask that person to resume the brand.',
+    );
   }
   await tx(deps.db, async (c) => {
     await c.query(
       'UPDATE brands SET paused = $2, paused_reason = $3, paused_by = $4, updated_at = now() WHERE id = $1',
-      [brand.id, paused, paused ? (reason ?? null) : null, paused ? `${caller.actor.type}:${caller.actor.email ?? caller.actor.id}` : null],
+      [
+        brand.id,
+        paused,
+        paused ? (reason ?? null) : null,
+        paused ? `${caller.actor.type}:${caller.actor.email ?? caller.actor.id}` : null,
+      ],
     );
-    await audit(c, { brandId: brand.id, actor: caller.actor, action: paused ? 'brand.pause' : 'brand.resume', target: brand.id, result: 'ok', detail: { reason } });
+    await audit(c, {
+      brandId: brand.id,
+      actor: caller.actor,
+      action: paused ? 'brand.pause' : 'brand.resume',
+      target: brand.id,
+      result: 'ok',
+      detail: { reason },
+    });
   });
   return { brand_id: brand.id, paused };
 }

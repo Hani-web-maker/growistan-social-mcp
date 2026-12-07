@@ -70,10 +70,14 @@ describe('schema defaults', () => {
 
 describe('effectiveAutonomy', () => {
   it('forces regulated full_auto brands to approve_first', () => {
-    expect(effectiveAutonomy(policy({ autonomy: 'full_auto', regulated: true }))).toBe('approve_first');
+    expect(effectiveAutonomy(policy({ autonomy: 'full_auto', regulated: true }))).toBe(
+      'approve_first',
+    );
   });
   it('keeps drafts_only for regulated brands', () => {
-    expect(effectiveAutonomy(policy({ autonomy: 'drafts_only', regulated: true }))).toBe('drafts_only');
+    expect(effectiveAutonomy(policy({ autonomy: 'drafts_only', regulated: true }))).toBe(
+      'drafts_only',
+    );
   });
   it('keeps full_auto when not regulated', () => {
     expect(effectiveAutonomy(policy({ autonomy: 'full_auto' }))).toBe('full_auto');
@@ -93,7 +97,9 @@ describe('text helpers', () => {
   it('finds banned words on word boundaries, case-insensitive, with unicode', () => {
     expect(findBannedWords('We offer the CHEAPEST rates', ['cheapest'])).toEqual(['cheapest']);
     expect(findBannedWords('scheapestly', ['cheapest'])).toEqual([]);
-    expect(findBannedWords('best deal guaranteed!', ['deal guaranteed'])).toEqual(['deal guaranteed']);
+    expect(findBannedWords('best deal guaranteed!', ['deal guaranteed'])).toEqual([
+      'deal guaranteed',
+    ]);
     expect(findBannedWords('سستا مال', ['سستا'])).toEqual(['سستا']);
     expect(findBannedWords('a (b) c', ['(b)', '  ', 'a.c'])).toEqual(['(b)']);
     expect(findBannedWords('price is $5.00', ['$5.00'])).toEqual(['$5.00']);
@@ -103,7 +109,9 @@ describe('text helpers', () => {
     expect(missingDisclaimers('Great!', ['Results may vary.'])).toEqual(['Results may vary.']);
   });
   it('resolves caps with default fallback', () => {
-    expect(capFor(policy({ max_posts_per_day: { instagram: 1, default: 2 } }), 'instagram')).toBe(1);
+    expect(capFor(policy({ max_posts_per_day: { instagram: 1, default: 2 } }), 'instagram')).toBe(
+      1,
+    );
     expect(capFor(policy({ max_posts_per_day: { default: 2 } }), 'linkedin')).toBe(2);
     expect(capFor(policy({ max_posts_per_day: {} }), 'linkedin')).toBeUndefined();
   });
@@ -181,7 +189,11 @@ describe('content rules', () => {
 
 describe('scheduling rules', () => {
   it('enforces daily caps per platform per brand-local day, including this request', () => {
-    const p = policy({ autonomy: 'full_auto', max_posts_per_day: { facebook: 1, default: 5 }, min_minutes_between_posts: 0 });
+    const p = policy({
+      autonomy: 'full_auto',
+      max_posts_per_day: { facebook: 1, default: 5 },
+      min_minutes_between_posts: 0,
+    });
     // 2026-12-07T20:00Z is 2026-12-08 01:00 in Karachi, the same local day as the target.
     const d = evaluatePost(
       input({ policy: p, existing: [existing({ scheduledAt: at('2026-12-07T20:00:00Z') })] }),
@@ -190,7 +202,11 @@ describe('scheduling rules', () => {
     expect(d.violations[0]!.message).toMatch(/2026-12-08/);
   });
   it('does not count posts from another local day', () => {
-    const p = policy({ autonomy: 'full_auto', max_posts_per_day: { facebook: 1 }, min_minutes_between_posts: 0 });
+    const p = policy({
+      autonomy: 'full_auto',
+      max_posts_per_day: { facebook: 1 },
+      min_minutes_between_posts: 0,
+    });
     // 2026-12-07T18:00Z is 2026-12-07 23:00 in Karachi: previous day.
     const d = evaluatePost(
       input({ policy: p, existing: [existing({ scheduledAt: at('2026-12-07T18:00:00Z') })] }),
@@ -198,13 +214,21 @@ describe('scheduling rules', () => {
     expect(d.outcome).toBe('publish');
   });
   it('counts two same-platform targets in one request', () => {
-    const p = policy({ autonomy: 'full_auto', max_posts_per_day: { facebook: 1 }, min_minutes_between_posts: 0 });
+    const p = policy({
+      autonomy: 'full_auto',
+      max_posts_per_day: { facebook: 1 },
+      min_minutes_between_posts: 0,
+    });
     const d = evaluatePost(input({ policy: p, targets: [target(), target({ key: 'acc-fb2' })] }));
     expect(d.violations).toHaveLength(1);
     expect(d.violations[0]!.target).toBe('acc-fb2');
   });
   it('treats a platform with no cap and no default as unlimited', () => {
-    const p = policy({ autonomy: 'full_auto', max_posts_per_day: {}, min_minutes_between_posts: 0 });
+    const p = policy({
+      autonomy: 'full_auto',
+      max_posts_per_day: {},
+      min_minutes_between_posts: 0,
+    });
     const d = evaluatePost(
       input({ policy: p, existing: [existing(), existing(), existing(), existing()] }),
     );
@@ -220,7 +244,9 @@ describe('scheduling rules', () => {
   });
   it('allows other platforms at the same time and skips spacing when 0', () => {
     const d1 = evaluatePost(
-      input({ existing: [existing({ platform: 'linkedin', scheduledAt: at('2026-12-08T05:00:00Z') })] }),
+      input({
+        existing: [existing({ platform: 'linkedin', scheduledAt: at('2026-12-08T05:00:00Z') })],
+      }),
     );
     expect(d1.outcome).toBe('publish');
     const d2 = evaluatePost(
@@ -246,30 +272,46 @@ describe('scheduling rules', () => {
   });
   it('blocks reused media within the window', () => {
     const d = evaluatePost(
-      input({ existing: [existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaHashes: ['m1'] })] }),
+      input({
+        existing: [existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaHashes: ['m1'] })],
+      }),
     );
     expect(d.violations.map((v) => v.code)).toEqual(['duplicate']);
   });
   it('allows duplicates outside the window, on other platforms, or when disabled', () => {
     const old = existing({ scheduledAt: at('2026-10-01T05:00:00Z'), mediaHashes: ['m1'] });
     expect(evaluatePost(input({ existing: [old] })).outcome).toBe('publish');
-    const otherPlatform = existing({ platform: 'instagram', scheduledAt: at('2026-12-01T05:00:00Z'), mediaHashes: ['m1'] });
+    const otherPlatform = existing({
+      platform: 'instagram',
+      scheduledAt: at('2026-12-01T05:00:00Z'),
+      mediaHashes: ['m1'],
+    });
     expect(evaluatePost(input({ existing: [otherPlatform] })).outcome).toBe('publish');
     const p = policy({ autonomy: 'full_auto', duplicate_window_days: 0 });
     const recent = existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaHashes: ['m1'] });
     expect(evaluatePost(input({ policy: p, existing: [recent] })).outcome).toBe('publish');
   });
   it('ignores the post being updated', () => {
-    const own = existing({ postId: 'me', scheduledAt: at('2026-12-08T05:00:00Z'), mediaHashes: ['m1'] });
+    const own = existing({
+      postId: 'me',
+      scheduledAt: at('2026-12-08T05:00:00Z'),
+      mediaHashes: ['m1'],
+    });
     expect(evaluatePost(input({ existing: [own], ignorePostId: 'me' })).outcome).toBe('publish');
   });
   it('still enforces caps if the brand time zone is invalid (all posts share one bucket)', () => {
-    const p = policy({ autonomy: 'full_auto', max_posts_per_day: { facebook: 1 }, min_minutes_between_posts: 0 });
+    const p = policy({
+      autonomy: 'full_auto',
+      max_posts_per_day: { facebook: 1 },
+      min_minutes_between_posts: 0,
+    });
     const d = evaluatePost(input({ policy: p, timezone: 'Not/AZone', existing: [existing()] }));
     expect(d.violations.map((v) => v.code)).toEqual(['daily_cap']);
   });
   it('skips scheduling rules for targets without a time', () => {
-    const d = evaluatePost(input({ targets: [target({ scheduledAt: null })], existing: [existing()] }));
+    const d = evaluatePost(
+      input({ targets: [target({ scheduledAt: null })], existing: [existing()] }),
+    );
     expect(d.outcome).toBe('publish');
   });
 });

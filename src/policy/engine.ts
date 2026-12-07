@@ -315,7 +315,10 @@ export function diffPolicy(
     cmp(`max_posts_per_day.${p}`, a === b ? 0 : a > b ? 1 : -1);
   }
 
-  cmp('min_minutes_between_posts', before.min_minutes_between_posts - after.min_minutes_between_posts);
+  cmp(
+    'min_minutes_between_posts',
+    before.min_minutes_between_posts - after.min_minutes_between_posts,
+  );
   cmp('duplicate_window_days', before.duplicate_window_days - after.duplicate_window_days);
 
   const lower = (xs: string[]) => new Set(xs.map((x) => x.toLowerCase()));

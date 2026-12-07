@@ -38,7 +38,13 @@ export class GoogleClient {
     private readonly fetchFn: FetchFn = fetch,
   ) {}
 
-  authUrl(p: { redirectUri: string; scopes: string[]; state: string; offline: boolean; codeChallenge?: string }): string {
+  authUrl(p: {
+    redirectUri: string;
+    scopes: string[];
+    state: string;
+    offline: boolean;
+    codeChallenge?: string;
+  }): string {
     const u = new URL(GOOGLE_AUTH_URL);
     u.searchParams.set('client_id', this.clientId);
     u.searchParams.set('redirect_uri', p.redirectUri);
@@ -59,7 +65,11 @@ export class GoogleClient {
     return u.toString();
   }
 
-  async exchangeCode(code: string, redirectUri: string, codeVerifier?: string): Promise<GoogleTokens> {
+  async exchangeCode(
+    code: string,
+    redirectUri: string,
+    codeVerifier?: string,
+  ): Promise<GoogleTokens> {
     const body = new URLSearchParams({
       code,
       client_id: this.clientId,
@@ -109,7 +119,8 @@ export class GoogleClient {
     if (claims.iss !== 'https://accounts.google.com' && claims.iss !== 'accounts.google.com') {
       throw new GoogleAuthError('ID token has the wrong issuer.', false);
     }
-    if (claims.aud !== this.clientId) throw new GoogleAuthError('ID token has the wrong audience.', false);
+    if (claims.aud !== this.clientId)
+      throw new GoogleAuthError('ID token has the wrong audience.', false);
     if (claims.exp < nowSec - 60) throw new GoogleAuthError('ID token has expired.', false);
     return claims;
   }
@@ -145,7 +156,10 @@ export class DriveClient {
     private readonly fetchFn: FetchFn = fetch,
   ) {}
 
-  private async get(path: string, params: Record<string, string>): Promise<Record<string, unknown>> {
+  private async get(
+    path: string,
+    params: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
     const u = new URL(`${DRIVE_API}${path}`);
     for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
     const res = await this.fetchFn(u, { headers: { Authorization: `Bearer ${this.accessToken}` } });
@@ -157,7 +171,10 @@ export class DriveClient {
   /** Resolve "Social/Photos" (from My Drive root, or from `rootId`) to a folder id. */
   async resolveFolderPath(path: string, rootId = 'root'): Promise<string> {
     let parent = rootId;
-    for (const name of path.split('/').map((s) => s.trim()).filter(Boolean)) {
+    for (const name of path
+      .split('/')
+      .map((s) => s.trim())
+      .filter(Boolean)) {
       const json = await this.get('/files', {
         q: `'${q(parent)}' in parents and name = '${q(name)}' and mimeType = '${FOLDER_MIME}' and trashed = false`,
         fields: 'files(id,name)',
@@ -167,7 +184,11 @@ export class DriveClient {
       });
       const files = (json.files ?? []) as DriveFile[];
       if (files.length === 0) {
-        throw new ToolError('drive_folder_not_found', `Drive folder "${name}" was not found in "${path}".`, 'Check the folder path (case-sensitive), or pass folder_id.');
+        throw new ToolError(
+          'drive_folder_not_found',
+          `Drive folder "${name}" was not found in "${path}".`,
+          'Check the folder path (case-sensitive), or pass folder_id.',
+        );
       }
       parent = files[0]!.id;
     }
@@ -199,19 +220,45 @@ export class DriveClient {
     u.searchParams.set('alt', 'media');
     u.searchParams.set('supportsAllDrives', 'true');
     const res = await this.fetchFn(u, { headers: { Authorization: `Bearer ${this.accessToken}` } });
-    if (!res.ok) throw driveError(res.status, (await res.json().catch(() => ({}))) as Record<string, unknown>);
+    if (!res.ok)
+      throw driveError(res.status, (await res.json().catch(() => ({}))) as Record<string, unknown>);
     const declared = Number(res.headers.get('content-length') ?? '0');
-    if (declared > maxBytes) throw new ToolError('media_too_large', `The Drive file is larger than ${Math.floor(maxBytes / 1048576)} MB.`, 'Use a smaller file.');
+    if (declared > maxBytes)
+      throw new ToolError(
+        'media_too_large',
+        `The Drive file is larger than ${Math.floor(maxBytes / 1048576)} MB.`,
+        'Use a smaller file.',
+      );
     const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > maxBytes) throw new ToolError('media_too_large', `The Drive file is larger than ${Math.floor(maxBytes / 1048576)} MB.`, 'Use a smaller file.');
+    if (buf.length > maxBytes)
+      throw new ToolError(
+        'media_too_large',
+        `The Drive file is larger than ${Math.floor(maxBytes / 1048576)} MB.`,
+        'Use a smaller file.',
+      );
     return buf;
   }
 }
 
 function driveError(status: number, json: Record<string, unknown>): ToolError {
   const msg = String((json.error as { message?: string } | undefined)?.message ?? `HTTP ${status}`);
-  if (status === 401) return new ToolError('drive_reconnect', `Google Drive rejected our token: ${msg}`, 'Reconnect Google Drive: get_connect_link with platform="google_drive".');
-  if (status === 403) return new ToolError('drive_forbidden', `Google Drive refused access: ${msg}`, 'Share the file/folder with the connected Google account, or reconnect Drive.');
-  if (status === 404) return new ToolError('drive_not_found', 'That Drive file or folder was not found.', 'Check the ID, or that it is shared with the connected Google account.');
+  if (status === 401)
+    return new ToolError(
+      'drive_reconnect',
+      `Google Drive rejected our token: ${msg}`,
+      'Reconnect Google Drive: get_connect_link with platform="google_drive".',
+    );
+  if (status === 403)
+    return new ToolError(
+      'drive_forbidden',
+      `Google Drive refused access: ${msg}`,
+      'Share the file/folder with the connected Google account, or reconnect Drive.',
+    );
+  if (status === 404)
+    return new ToolError(
+      'drive_not_found',
+      'That Drive file or folder was not found.',
+      'Check the ID, or that it is shared with the connected Google account.',
+    );
   return new ToolError('drive_error', `Google Drive error: ${msg}`, 'Try again in a minute.');
 }

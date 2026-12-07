@@ -83,11 +83,16 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOptions): Promise
   for (let hop = 0; hop <= 3; hop += 1) {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const addrs = isIP(host) ? [host] : await (opts.resolve ?? defaultResolve)(host);
-    if (addrs.length === 0) throw new ToolError('url_unresolvable', `Could not resolve ${host}.`, 'Check the URL.');
+    if (addrs.length === 0)
+      throw new ToolError('url_unresolvable', `Could not resolve ${host}.`, 'Check the URL.');
     if (!opts.allowPrivate) {
       const bad = addrs.find((a) => !isPublicAddress(a));
       if (bad) {
-        throw new ToolError('url_blocked', `${host} points to a private or reserved address.`, 'Use a public URL (for Google Drive files, use a drive source instead).');
+        throw new ToolError(
+          'url_blocked',
+          `${host} points to a private or reserved address.`,
+          'Use a public URL (for Google Drive files, use a drive source instead).',
+        );
       }
     }
     const pinned = addrs[0]!;
@@ -97,17 +102,30 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOptions): Promise
       },
     });
     try {
-      const res = await undiciFetch(url, { redirect: 'manual', signal: deadline, dispatcher: agent });
+      const res = await undiciFetch(url, {
+        redirect: 'manual',
+        signal: deadline,
+        dispatcher: agent,
+      });
       if (res.status >= 300 && res.status < 400) {
         const loc = res.headers.get('location');
         await res.body?.cancel();
-        if (!loc) throw new ToolError('url_bad_redirect', 'The URL redirected without a location.', 'Use the final URL.');
+        if (!loc)
+          throw new ToolError(
+            'url_bad_redirect',
+            'The URL redirected without a location.',
+            'Use the final URL.',
+          );
         url = parseUrl(new URL(loc, url).toString(), opts);
         continue;
       }
       if (!res.ok) {
         await res.body?.cancel();
-        throw new ToolError('url_http_error', `Download failed with HTTP ${res.status}.`, 'Check that the URL is public and correct.');
+        throw new ToolError(
+          'url_http_error',
+          `Download failed with HTTP ${res.status}.`,
+          'Check that the URL is public and correct.',
+        );
       }
       const declared = Number(res.headers.get('content-length') ?? '0');
       if (declared > opts.maxBytes) {
@@ -123,18 +141,34 @@ export async function safeFetch(rawUrl: string, opts: SafeFetchOptions): Promise
           chunks.push(Buffer.from(chunk));
         }
       }
-      return { body: Buffer.concat(chunks), contentType: res.headers.get('content-type'), finalUrl: url.toString() };
+      return {
+        body: Buffer.concat(chunks),
+        contentType: res.headers.get('content-type'),
+        finalUrl: url.toString(),
+      };
     } catch (err) {
       if (err instanceof ToolError) throw err;
       if ((err as Error).name === 'TimeoutError' || (err as Error).name === 'AbortError') {
-        throw new ToolError('url_timeout', 'The download timed out.', 'Try a smaller file or another host.');
+        throw new ToolError(
+          'url_timeout',
+          'The download timed out.',
+          'Try a smaller file or another host.',
+        );
       }
-      throw new ToolError('url_fetch_failed', `Download failed: ${(err as Error).message}`, 'Check that the URL is public.');
+      throw new ToolError(
+        'url_fetch_failed',
+        `Download failed: ${(err as Error).message}`,
+        'Check that the URL is public.',
+      );
     } finally {
       await agent.close().catch(() => undefined);
     }
   }
-  throw new ToolError('url_too_many_redirects', 'The URL redirected too many times.', 'Use the final URL.');
+  throw new ToolError(
+    'url_too_many_redirects',
+    'The URL redirected too many times.',
+    'Use the final URL.',
+  );
 }
 
 function parseUrl(raw: string, opts: SafeFetchOptions): URL {
@@ -142,14 +176,28 @@ function parseUrl(raw: string, opts: SafeFetchOptions): URL {
   try {
     u = new URL(raw);
   } catch {
-    throw new ToolError('url_invalid', `"${raw.slice(0, 200)}" is not a valid URL.`, 'Pass a full https:// URL.');
+    throw new ToolError(
+      'url_invalid',
+      `"${raw.slice(0, 200)}" is not a valid URL.`,
+      'Pass a full https:// URL.',
+    );
   }
   const okProto = u.protocol === 'https:' || (opts.allowHttp && u.protocol === 'http:');
-  if (!okProto) throw new ToolError('url_invalid', 'Only https:// URLs are accepted.', 'Use an https:// URL.');
-  if (u.username || u.password) throw new ToolError('url_invalid', 'URLs with credentials are not accepted.', 'Remove user:password@ from the URL.');
+  if (!okProto)
+    throw new ToolError('url_invalid', 'Only https:// URLs are accepted.', 'Use an https:// URL.');
+  if (u.username || u.password)
+    throw new ToolError(
+      'url_invalid',
+      'URLs with credentials are not accepted.',
+      'Remove user:password@ from the URL.',
+    );
   return u;
 }
 
 function tooBig(max: number): ToolError {
-  return new ToolError('media_too_large', `The file is larger than ${Math.floor(max / 1048576)} MB.`, 'Use a smaller file.');
+  return new ToolError(
+    'media_too_large',
+    `The file is larger than ${Math.floor(max / 1048576)} MB.`,
+    'Use a smaller file.',
+  );
 }

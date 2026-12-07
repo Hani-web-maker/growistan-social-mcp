@@ -17,7 +17,13 @@ export interface CreatedApproval {
 export async function createApproval(
   c: pg.PoolClient,
   deps: Deps,
-  p: { brandId: string; kind: 'post' | 'policy'; subjectId: string | null; payload: Record<string, unknown>; requestedBy: Actor },
+  p: {
+    brandId: string;
+    kind: 'post' | 'policy';
+    subjectId: string | null;
+    payload: Record<string, unknown>;
+    requestedBy: Actor;
+  },
 ): Promise<CreatedApproval> {
   const token = randomToken('apv_');
   if (p.subjectId) {
@@ -44,7 +50,11 @@ export async function createApproval(
 }
 
 /** The approval link for a pending approval, or null when none is pending. */
-export async function approvalUrl(deps: Deps, brandId: string, approvalId: string | null): Promise<string | null> {
+export async function approvalUrl(
+  deps: Deps,
+  brandId: string,
+  approvalId: string | null,
+): Promise<string | null> {
   if (!approvalId) return null;
   const r = await deps.db.query<{ token_ciphertext: string; status: string }>(
     'SELECT token_ciphertext, status FROM approvals WHERE id = $1 AND brand_id = $2',

@@ -21,17 +21,36 @@ export async function checkAccounts(deps: Deps, alert: Alerter, limit = 20): Pro
     await deps.db.query('UPDATE accounts SET last_checked_at = $2 WHERE id = $1', [a.id, now]);
     if (a.token_expires_at && a.token_expires_at.getTime() < now.getTime()) {
       await markAccountError(deps.db, a.brand_id, a.id, 'Token expired.', true);
-      await alert(`${a.platform} token expired`, `${a.display_name} (${a.platform}) must be reconnected.`, { account: a.id });
+      await alert(
+        `${a.platform} token expired`,
+        `${a.display_name} (${a.platform}) must be reconnected.`,
+        { account: a.id },
+      );
       continue;
     }
     const adapter = deps.adapters.get(a.platform);
     if (!adapter?.checkHealth) continue;
     try {
-      const h = await adapter.checkHealth({ id: a.id, remoteId: a.remote_id, token: await accessToken(deps, a), meta: a.meta });
+      const h = await adapter.checkHealth({
+        id: a.id,
+        remoteId: a.remote_id,
+        token: await accessToken(deps, a),
+        meta: a.meta,
+      });
       if (!h.ok) {
         await markAccountError(deps.db, a.brand_id, a.id, h.message, h.needsReconnect);
-        await audit(deps.db, { brandId: a.brand_id, actor: { id: 'system:health', type: 'system' }, action: 'account.health', target: a.id, result: 'error', detail: { message: h.message } });
-        if (h.needsReconnect) await alert(`${a.platform} account needs reconnect`, `${a.display_name}: ${h.message}`, { account: a.id });
+        await audit(deps.db, {
+          brandId: a.brand_id,
+          actor: { id: 'system:health', type: 'system' },
+          action: 'account.health',
+          target: a.id,
+          result: 'error',
+          detail: { message: h.message },
+        });
+        if (h.needsReconnect)
+          await alert(`${a.platform} account needs reconnect`, `${a.display_name}: ${h.message}`, {
+            account: a.id,
+          });
       }
     } catch (err) {
       deps.log.warn({ err, account: a.id }, 'health check failed (will retry tomorrow)');
@@ -46,7 +65,9 @@ export async function cleanup(deps: Deps): Promise<void> {
   await deps.db.query("DELETE FROM connect_links WHERE expires_at < now() - interval '7 days'");
   await deps.db.query("DELETE FROM oauth_codes WHERE expires_at < now() - interval '1 day'");
   await deps.db.query("DELETE FROM oauth_tokens WHERE expires_at < now() - interval '7 days'");
-  await deps.db.query("DELETE FROM web_sessions WHERE expires_at < now()");
+  await deps.db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   await deps.db.query("DELETE FROM idempotency_keys WHERE created_at < now() - interval '30 days'");
-  await deps.db.query("UPDATE approvals SET status = 'expired' WHERE status = 'pending' AND expires_at < now()");
+  await deps.db.query(
+    "UPDATE approvals SET status = 'expired' WHERE status = 'pending' AND expires_at < now()",
+  );
 }

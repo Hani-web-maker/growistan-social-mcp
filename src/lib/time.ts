@@ -24,7 +24,10 @@ export const WhenSchema = z.discriminatedUnion('type', [
       .describe(
         'Local wall-clock time "YYYY-MM-DDTHH:mm" in `timezone` (default: the brand time zone). An ISO time with Z or an offset is also accepted.',
       ),
-    timezone: z.string().optional().describe('IANA zone, e.g. "Asia/Karachi". Defaults to the brand zone.'),
+    timezone: z
+      .string()
+      .optional()
+      .describe('IANA zone, e.g. "Asia/Karachi". Defaults to the brand zone.'),
   }),
   z.object({ type: z.literal('next_slot') }),
   z.object({ type: z.literal('draft') }),
@@ -33,7 +36,11 @@ export type When = z.infer<typeof WhenSchema>;
 
 export function assertTimeZone(tz: string): void {
   if (!IANAZone.isValidZone(tz)) {
-    throw new ToolError('invalid_timezone', `"${tz}" is not a valid IANA time zone.`, 'Use a zone like "Asia/Karachi", "Europe/London" or "America/New_York".');
+    throw new ToolError(
+      'invalid_timezone',
+      `"${tz}" is not a valid IANA time zone.`,
+      'Use a zone like "Asia/Karachi", "Europe/London" or "America/New_York".',
+    );
   }
 }
 
@@ -71,7 +78,11 @@ export function resolveWhen(
       const hasOffset = /([zZ]|[+-]\d\d:?\d\d)$/.test(when.local);
       const dt = DateTime.fromISO(when.local, { zone, setZone: false });
       if (!dt.isValid) {
-        throw new ToolError('invalid_time', `"${when.local}" is not a valid date-time.`, 'Use "YYYY-MM-DDTHH:mm", e.g. "2026-12-08T10:00".');
+        throw new ToolError(
+          'invalid_time',
+          `"${when.local}" is not a valid date-time.`,
+          'Use "YYYY-MM-DDTHH:mm", e.g. "2026-12-08T10:00".',
+        );
       }
       let chosen = dt;
       if (!hasOffset) {
@@ -97,10 +108,18 @@ export function resolveWhen(
       }
       const at = chosen.toJSDate();
       if (at.getTime() < opts.now.getTime() - PAST_TOLERANCE_MS) {
-        throw new ToolError('time_in_past', `${fmt(at)} is in the past.`, 'Pick a future time, or use when: {type: "now"}.');
+        throw new ToolError(
+          'time_in_past',
+          `${fmt(at)} is in the past.`,
+          'Pick a future time, or use when: {type: "now"}.',
+        );
       }
       if (at.getTime() > opts.now.getTime() + MAX_AHEAD_DAYS * 86_400_000) {
-        throw new ToolError('time_too_far', `${fmt(at)} is more than ${MAX_AHEAD_DAYS} days ahead.`, 'Pick a nearer date.');
+        throw new ToolError(
+          'time_too_far',
+          `${fmt(at)} is more than ${MAX_AHEAD_DAYS} days ahead.`,
+          'Pick a nearer date.',
+        );
       }
       const scheduledAt = at.getTime() < opts.now.getTime() ? opts.now : at;
       return { scheduledAt, kind: 'at', local: fmt(scheduledAt), warnings };
@@ -108,7 +127,10 @@ export function resolveWhen(
     case 'next_slot': {
       const slots = opts.slots.length ? opts.slots : DEFAULT_SLOTS;
       const next = nextSlot(slots, opts.brandTz, opts.now, opts.isTaken);
-      if (!opts.slots.length) warnings.push('The brand has no posting slots; used the default slots (10:00 daily, 19:00 weekdays).');
+      if (!opts.slots.length)
+        warnings.push(
+          'The brand has no posting slots; used the default slots (10:00 daily, 19:00 weekdays).',
+        );
       return { scheduledAt: next, kind: 'next_slot', local: fmt(next), warnings };
     }
   }
@@ -136,7 +158,11 @@ export function nextSlot(
       if (c.getTime() >= earliest && !isTaken(c)) return c;
     }
   }
-  throw new ToolError('no_free_slot', 'No free posting slot in the next 60 days.', 'Use when: {type: "at", local: "..."} instead, or add posting_slots to the brand.');
+  throw new ToolError(
+    'no_free_slot',
+    'No free posting slot in the next 60 days.',
+    'Use when: {type: "at", local: "..."} instead, or add posting_slots to the brand.',
+  );
 }
 
 export function formatLocal(d: Date, tz: string): string {

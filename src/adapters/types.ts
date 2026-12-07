@@ -108,11 +108,20 @@ export async function readJson(res: Response): Promise<Record<string, unknown>> 
 }
 
 /** Wrap a fetch so network failures become retryable AdapterErrors. */
-export async function call(fetchFn: FetchFn, input: string | URL, init: RequestInit | undefined, what: string): Promise<Response> {
+export async function call(
+  fetchFn: FetchFn,
+  input: string | URL,
+  init: RequestInit | undefined,
+  what: string,
+): Promise<Response> {
   try {
     return await fetchFn(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(60_000) });
   } catch (err) {
-    throw new AdapterError('retryable', `${what}: network error (${(err as Error).message}).`, 'Will retry automatically.');
+    throw new AdapterError(
+      'retryable',
+      `${what}: network error (${(err as Error).message}).`,
+      'Will retry automatically.',
+    );
   }
 }
 

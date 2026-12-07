@@ -65,7 +65,9 @@ export async function many<T extends pg.QueryResultRow>(
 
 export function listBrands(c: DbClient, brandIds: string[] | 'all'): Promise<BrandRow[]> {
   if (brandIds === 'all') return many<BrandRow>(c, 'SELECT * FROM brands ORDER BY name');
-  return many<BrandRow>(c, 'SELECT * FROM brands WHERE id = ANY($1::uuid[]) ORDER BY name', [brandIds]);
+  return many<BrandRow>(c, 'SELECT * FROM brands WHERE id = ANY($1::uuid[]) ORDER BY name', [
+    brandIds,
+  ]);
 }
 
 /** Look a brand up by uuid or slug. */
@@ -86,8 +88,15 @@ export function listAccounts(c: DbClient, brandId: string): Promise<AccountRow[]
   );
 }
 
-export function getAccount(c: DbClient, brandId: string, accountId: string): Promise<AccountRow | undefined> {
-  return one<AccountRow>(c, 'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2', [brandId, accountId]);
+export function getAccount(
+  c: DbClient,
+  brandId: string,
+  accountId: string,
+): Promise<AccountRow | undefined> {
+  return one<AccountRow>(c, 'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2', [
+    brandId,
+    accountId,
+  ]);
 }
 
 export async function markAccountError(
@@ -107,17 +116,30 @@ export async function markAccountError(
 
 // ---------- settings / kill switch ----------
 
-export async function getGlobalKill(c: DbClient, envKill: boolean): Promise<{ on: boolean; by?: string; reason?: string }> {
-  if (envKill) return { on: true, by: 'env:GLOBAL_KILL_SWITCH', reason: 'Set in the server environment.' };
+export async function getGlobalKill(
+  c: DbClient,
+  envKill: boolean,
+): Promise<{ on: boolean; by?: string; reason?: string }> {
+  if (envKill)
+    return { on: true, by: 'env:GLOBAL_KILL_SWITCH', reason: 'Set in the server environment.' };
   const row = await one<{ value: { on: boolean; reason?: string }; updated_by: string }>(
     c,
     "SELECT value, updated_by FROM settings WHERE key = 'global_kill_switch'",
   );
   if (!row?.value.on) return { on: false };
-  return { on: true, by: row.updated_by, ...(row.value.reason ? { reason: row.value.reason } : {}) };
+  return {
+    on: true,
+    by: row.updated_by,
+    ...(row.value.reason ? { reason: row.value.reason } : {}),
+  };
 }
 
-export async function setGlobalKill(c: DbClient, on: boolean, by: string, reason?: string): Promise<void> {
+export async function setGlobalKill(
+  c: DbClient,
+  on: boolean,
+  by: string,
+  reason?: string,
+): Promise<void> {
   await c.query(
     `INSERT INTO settings (key, value, updated_by) VALUES ('global_kill_switch', $1, $2)
      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`,
@@ -224,11 +246,10 @@ export async function withIdempotency<T>(
     }
     const result = await fn(client);
     if (key) {
-      await client.query('UPDATE idempotency_keys SET response = $3 WHERE scope = $1 AND key = $2', [
-        scope,
-        key,
-        JSON.stringify(result),
-      ]);
+      await client.query(
+        'UPDATE idempotency_keys SET response = $3 WHERE scope = $1 AND key = $2',
+        [scope, key, JSON.stringify(result)],
+      );
     }
     await client.query('COMMIT');
     return { result, replayed: false };

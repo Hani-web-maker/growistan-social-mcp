@@ -38,11 +38,17 @@ function looksLikeVideo(buf: Buffer): boolean {
 
 export async function probe(buf: Buffer): Promise<Probe> {
   if (buf.length < 12) throw unsupported();
-  if (looksLikeVideo(buf) && !/^(heic|heix|mif1|avif)/.test(buf.subarray(8, 12).toString('latin1'))) {
+  if (
+    looksLikeVideo(buf) &&
+    !/^(heic|heix|mif1|avif)/.test(buf.subarray(8, 12).toString('latin1'))
+  ) {
     return probeVideo(buf);
   }
   try {
-    const meta = await sharp(buf, { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'error' }).metadata();
+    const meta = await sharp(buf, {
+      limitInputPixels: MAX_INPUT_PIXELS,
+      failOn: 'error',
+    }).metadata();
     const mime = meta.format ? IMAGE_MIME[meta.format] : undefined;
     if (!mime || !meta.width || !meta.height) throw unsupported();
     // EXIF orientations 5–8 rotate by 90°: report the dimensions people actually see.
@@ -52,12 +58,21 @@ export async function probe(buf: Buffer): Promise<Probe> {
       mime,
       width: swap ? meta.height : meta.width,
       height: swap ? meta.width : meta.height,
-      details: { format: meta.format, space: meta.space, hasAlpha: meta.hasAlpha, pages: meta.pages ?? 1 },
+      details: {
+        format: meta.format,
+        space: meta.space,
+        hasAlpha: meta.hasAlpha,
+        pages: meta.pages ?? 1,
+      },
     };
   } catch (err) {
     if (err instanceof ToolError) throw err;
     if (/pixel limit/i.test((err as Error).message)) {
-      throw new ToolError('image_too_large', 'The image has too many pixels (over 100 MP).', 'Use a smaller image.');
+      throw new ToolError(
+        'image_too_large',
+        'The image has too many pixels (over 100 MP).',
+        'Use a smaller image.',
+      );
     }
     throw unsupported();
   }
@@ -83,7 +98,9 @@ async function probeVideo(buf: Buffer): Promise<Probe> {
     const w = Number(v.width);
     const h = Number(v.height);
     const swap = Math.abs(rot) % 180 === 90;
-    const [num, den] = String(v.avg_frame_rate ?? '0/1').split('/').map(Number) as [number, number];
+    const [num, den] = String(v.avg_frame_rate ?? '0/1')
+      .split('/')
+      .map(Number) as [number, number];
     return {
       kind: 'video',
       mime: 'video/mp4',
@@ -130,7 +147,10 @@ export interface Rendition {
 export async function imageRendition(input: Buffer, rules: ImageRules): Promise<Rendition> {
   const changes: string[] = [];
   const base = sharp(input, { limitInputPixels: MAX_INPUT_PIXELS }).rotate().toColorspace('srgb');
-  const { data: oriented, info } = await base.flatten({ background: '#ffffff' }).png().toBuffer({ resolveWithObject: true });
+  const { data: oriented, info } = await base
+    .flatten({ background: '#ffffff' })
+    .png()
+    .toBuffer({ resolveWithObject: true });
   let w = info.width;
   let h = info.height;
   let pipeline = sharp(oriented);
@@ -140,12 +160,22 @@ export async function imageRendition(input: Buffer, rules: ImageRules): Promise<
   const max = rules.max_ratio?.value;
   if (min !== undefined && ratio < min) {
     const nh = Math.round(w / min);
-    pipeline = pipeline.resize({ width: w, height: nh, fit: 'cover', position: sharp.strategy.attention });
+    pipeline = pipeline.resize({
+      width: w,
+      height: nh,
+      fit: 'cover',
+      position: sharp.strategy.attention,
+    });
     changes.push(`cropped ${w}x${h} to ${w}x${nh} (${min}:1)`);
     h = nh;
   } else if (max !== undefined && ratio > max) {
     const nw = Math.round(h * max);
-    pipeline = pipeline.resize({ width: nw, height: h, fit: 'cover', position: sharp.strategy.attention });
+    pipeline = pipeline.resize({
+      width: nw,
+      height: h,
+      fit: 'cover',
+      position: sharp.strategy.attention,
+    });
     changes.push(`cropped ${w}x${h} to ${nw}x${h} (${max}:1)`);
     w = nw;
   }
@@ -165,11 +195,16 @@ export async function imageRendition(input: Buffer, rules: ImageRules): Promise<
         .jpeg({ quality, mozjpeg: true, chromaSubsampling: '4:2:0' })
         .toBuffer({ resolveWithObject: true });
       if (data.length <= rules.max_bytes.value) {
-        if (quality !== 88 || scale !== 1) changes.push(`compressed (quality ${quality}, ${out.width}px)`);
+        if (quality !== 88 || scale !== 1)
+          changes.push(`compressed (quality ${quality}, ${out.width}px)`);
         changes.push('converted to JPEG, metadata stripped');
         return { body: data, width: out.width, height: out.height, bytes: data.length, changes };
       }
     }
   }
-  throw new ToolError('cannot_compress', 'The image cannot be compressed under the platform size limit.', 'Use a simpler or smaller image.');
+  throw new ToolError(
+    'cannot_compress',
+    'The image cannot be compressed under the platform size limit.',
+    'Use a simpler or smaller image.',
+  );
 }

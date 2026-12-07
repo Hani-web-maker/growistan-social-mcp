@@ -18,7 +18,8 @@ export function testEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     LOG_LEVEL: 'silent',
     PUBLIC_BASE_URL: 'http://localhost:3999',
     MEDIA_PUBLIC_BASE_URL: 'https://media.test',
-    DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test@localhost:5432/gsm_test',
+    DATABASE_URL:
+      process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test@localhost:5432/gsm_test',
     ENCRYPTION_KEYS: `k1:${TEST_KEY}`,
     ENCRYPTION_ACTIVE_KEY_ID: 'k1',
     SESSION_SECRET: 'x'.repeat(40),
@@ -50,7 +51,9 @@ export interface TestDeps extends Deps {
   clock: { now: Date };
 }
 
-export async function makeDeps(opts: { env?: Record<string, string>; fetchFn?: FetchFn; registry?: AdapterRegistry } = {}): Promise<TestDeps> {
+export async function makeDeps(
+  opts: { env?: Record<string, string>; fetchFn?: FetchFn; registry?: AdapterRegistry } = {},
+): Promise<TestDeps> {
   const cfg = loadConfig(testEnv(opts.env));
   const db = await freshDb(cfg);
   const clock = { now: new Date('2026-12-07T09:00:00Z') };
@@ -63,9 +66,11 @@ export async function makeDeps(opts: { env?: Record<string, string>; fetchFn?: F
     enc: new Encryptor(cfg.ENCRYPTION_KEYS, cfg.ENCRYPTION_ACTIVE_KEY_ID),
     log: createLogger('silent'),
     storage: new MemoryStorage(),
-    fetchFn: opts.fetchFn ?? (async () => {
-      throw new Error('Unexpected network call in test');
-    }),
+    fetchFn:
+      opts.fetchFn ??
+      (async () => {
+        throw new Error('Unexpected network call in test');
+      }),
     adapters: registry,
     now: () => clock.now,
     mock,
@@ -74,7 +79,12 @@ export async function makeDeps(opts: { env?: Record<string, string>; fetchFn?: F
 }
 
 export const claude: Caller = {
-  actor: { id: 'claude-client-1', type: 'claude', email: 'approver@example.com', requestId: 'req-1' },
+  actor: {
+    id: 'claude-client-1',
+    type: 'claude',
+    email: 'approver@example.com',
+    requestId: 'req-1',
+  },
   brandAccess: 'all',
 };
 
@@ -84,19 +94,36 @@ export const human: Caller = {
 };
 
 export async function jpeg(width = 1200, height = 900, color = '#3366cc'): Promise<Buffer> {
-  return sharp({ create: { width, height, channels: 3, background: color } }).jpeg().toBuffer();
+  return sharp({ create: { width, height, channels: 3, background: color } })
+    .jpeg()
+    .toBuffer();
 }
 
 export async function png(width: number, height: number): Promise<Buffer> {
-  return sharp({ create: { width, height, channels: 4, background: { r: 10, g: 200, b: 30, alpha: 0.5 } } }).png().toBuffer();
+  return sharp({
+    create: { width, height, channels: 4, background: { r: 10, g: 200, b: 30, alpha: 0.5 } },
+  })
+    .png()
+    .toBuffer();
 }
 
 /** Insert an account directly (as if connected), with an encrypted token. */
-export async function seedAccount(deps: Deps, brandId: string, platform: string, remoteId = `${platform}-1`): Promise<string> {
+export async function seedAccount(
+  deps: Deps,
+  brandId: string,
+  platform: string,
+  remoteId = `${platform}-1`,
+): Promise<string> {
   const { upsertAccount } = await import('../src/services/accounts.js');
   const { tx } = await import('../src/db/pool.js');
   const row = await tx(deps.db, (c) =>
-    upsertAccount(c, deps, { brandId, platform, remoteId, displayName: `${platform} account`, token: `tok-${platform}` }),
+    upsertAccount(c, deps, {
+      brandId,
+      platform,
+      remoteId,
+      displayName: `${platform} account`,
+      token: `tok-${platform}`,
+    }),
   );
   return row.id;
 }

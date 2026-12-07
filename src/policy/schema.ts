@@ -12,7 +12,12 @@ export const PolicySchema = z
     max_posts_per_day: z
       .record(z.string(), z.number().int().min(0).max(100))
       .default({ default: 3 }),
-    min_minutes_between_posts: z.number().int().min(0).max(24 * 60).default(60),
+    min_minutes_between_posts: z
+      .number()
+      .int()
+      .min(0)
+      .max(24 * 60)
+      .default(60),
     duplicate_window_days: z.number().int().min(0).max(365).default(30),
     banned_words: z.array(z.string().min(1).max(100)).max(500).default([]),
     required_disclaimers: z.array(z.string().min(1).max(500)).max(20).default([]),

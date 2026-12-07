@@ -7,18 +7,31 @@ const at = (local: string, tz: string, n = now) =>
 
 describe('resolveWhen: at', () => {
   it('converts Karachi local time to UTC', () => {
-    expect(at('2026-12-08T10:00', 'Asia/Karachi').scheduledAt?.toISOString()).toBe('2026-12-08T05:00:00.000Z');
+    expect(at('2026-12-08T10:00', 'Asia/Karachi').scheduledAt?.toISOString()).toBe(
+      '2026-12-08T05:00:00.000Z',
+    );
   });
   it('uses the brand zone when none is given', () => {
-    const r = resolveWhen({ type: 'at', local: '2026-06-01T09:00' }, { brandTz: 'Europe/London', slots: [], now });
+    const r = resolveWhen(
+      { type: 'at', local: '2026-06-01T09:00' },
+      { brandTz: 'Europe/London', slots: [], now },
+    );
     expect(r.scheduledAt?.toISOString()).toBe('2026-06-01T08:00:00.000Z');
     expect(r.local).toBe('2026-06-01 09:00 Europe/London (UTC+01:00)');
   });
   it('handles London and New York summer and winter offsets', () => {
-    expect(at('2026-07-01T10:00', 'Europe/London').scheduledAt?.toISOString()).toBe('2026-07-01T09:00:00.000Z');
-    expect(at('2026-12-01T10:00', 'Europe/London').scheduledAt?.toISOString()).toBe('2026-12-01T10:00:00.000Z');
-    expect(at('2026-07-01T10:00', 'America/New_York').scheduledAt?.toISOString()).toBe('2026-07-01T14:00:00.000Z');
-    expect(at('2026-12-01T10:00', 'America/New_York').scheduledAt?.toISOString()).toBe('2026-12-01T15:00:00.000Z');
+    expect(at('2026-07-01T10:00', 'Europe/London').scheduledAt?.toISOString()).toBe(
+      '2026-07-01T09:00:00.000Z',
+    );
+    expect(at('2026-12-01T10:00', 'Europe/London').scheduledAt?.toISOString()).toBe(
+      '2026-12-01T10:00:00.000Z',
+    );
+    expect(at('2026-07-01T10:00', 'America/New_York').scheduledAt?.toISOString()).toBe(
+      '2026-07-01T14:00:00.000Z',
+    );
+    expect(at('2026-12-01T10:00', 'America/New_York').scheduledAt?.toISOString()).toBe(
+      '2026-12-01T15:00:00.000Z',
+    );
   });
   it('rejects local times skipped by spring-forward, with a fix', () => {
     expect(() => at('2026-03-29T01:30', 'Europe/London')).toThrow(/does not exist/);
@@ -32,8 +45,12 @@ describe('resolveWhen: at', () => {
     expect(n.scheduledAt?.toISOString()).toBe('2026-11-01T05:30:00.000Z');
   });
   it('accepts explicit offsets and Z', () => {
-    expect(at('2026-12-08T05:00:00Z', 'Asia/Karachi').scheduledAt?.toISOString()).toBe('2026-12-08T05:00:00.000Z');
-    expect(at('2026-12-08T10:00:00+05:00', 'Europe/London').scheduledAt?.toISOString()).toBe('2026-12-08T05:00:00.000Z');
+    expect(at('2026-12-08T05:00:00Z', 'Asia/Karachi').scheduledAt?.toISOString()).toBe(
+      '2026-12-08T05:00:00.000Z',
+    );
+    expect(at('2026-12-08T10:00:00+05:00', 'Europe/London').scheduledAt?.toISOString()).toBe(
+      '2026-12-08T05:00:00.000Z',
+    );
   });
   it('rejects bad input, the past and the far future', () => {
     expect(() => at('tomorrow 10am', 'Asia/Karachi')).toThrow(/not a valid/);
@@ -78,14 +95,20 @@ describe('nextSlot', () => {
     expect(() => nextSlot(slots, 'Europe/London', now, () => true)).toThrow(/No free posting slot/);
   });
   it('respects DST when walking across the change', () => {
-    const r = nextSlot([{ days: [1], time: '09:30' }], 'Europe/London', new Date('2026-03-28T12:00:00Z'));
+    const r = nextSlot(
+      [{ days: [1], time: '09:30' }],
+      'Europe/London',
+      new Date('2026-03-28T12:00:00Z'),
+    );
     expect(r.toISOString()).toBe('2026-03-30T08:30:00.000Z');
   });
 });
 
 describe('helpers', () => {
   it('formats and validates zones', () => {
-    expect(formatLocal(new Date('2026-12-08T05:00:00Z'), 'Asia/Karachi')).toMatch(/^2026-12-08 10:00/);
+    expect(formatLocal(new Date('2026-12-08T05:00:00Z'), 'Asia/Karachi')).toMatch(
+      /^2026-12-08 10:00/,
+    );
     expect(() => assertTimeZone('Asia/Karachi')).not.toThrow();
   });
 });

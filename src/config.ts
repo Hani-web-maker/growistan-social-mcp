@@ -65,7 +65,11 @@ const EnvSchema = z.object({
     .string()
     .url()
     .transform((v) => v.replace(/\/+$/, '')),
-  MEDIA_MAX_IMAGE_BYTES: z.coerce.number().int().positive().default(30 * 1024 * 1024),
+  MEDIA_MAX_IMAGE_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(30 * 1024 * 1024),
   MEDIA_MAX_VIDEO_BYTES: z.coerce
     .number()
     .int()
@@ -75,11 +79,17 @@ const EnvSchema = z.object({
   META_APP_ID: optionalString,
   META_APP_SECRET: optionalString,
   META_LOGIN_CONFIG_ID: optionalString,
-  META_GRAPH_VERSION: z.string().regex(/^v\d+\.\d+$/).default('v26.0'),
+  META_GRAPH_VERSION: z
+    .string()
+    .regex(/^v\d+\.\d+$/)
+    .default('v26.0'),
 
   LINKEDIN_CLIENT_ID: optionalString,
   LINKEDIN_CLIENT_SECRET: optionalString,
-  LINKEDIN_API_VERSION: z.string().regex(/^\d{6}$/).default('202609'),
+  LINKEDIN_API_VERSION: z
+    .string()
+    .regex(/^\d{6}$/)
+    .default('202609'),
 
   /** Engage the global kill switch from the environment (cannot be cleared by Claude). */
   GLOBAL_KILL_SWITCH: bool,
@@ -105,7 +115,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const cfg = parsed.data;
   if (cfg.NODE_ENV === 'production') {
-    if (cfg.ENABLE_MOCK_PLATFORM) throw new Error('ENABLE_MOCK_PLATFORM must be false in production.');
+    if (cfg.ENABLE_MOCK_PLATFORM)
+      throw new Error('ENABLE_MOCK_PLATFORM must be false in production.');
     if (!cfg.PUBLIC_BASE_URL.startsWith('https://')) {
       throw new Error('PUBLIC_BASE_URL must be https:// in production.');
     }

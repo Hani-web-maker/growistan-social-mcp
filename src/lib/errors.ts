@@ -24,4 +24,8 @@ export class ToolError extends Error {
 }
 
 export const notFound = (what: string, id: string, fix?: string): ToolError =>
-  new ToolError('not_found', `${what} ${id} was not found (or is not in a brand you can access).`, fix ?? `Call list_${what.toLowerCase()}s to see valid IDs.`);
+  new ToolError(
+    'not_found',
+    `${what} ${id} was not found (or is not in a brand you can access).`,
+    fix ?? `Call list_${what.toLowerCase()}s to see valid IDs.`,
+  );

@@ -1,4 +1,11 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
 
 /**
  * AES-256-GCM envelope for every stored secret (platform tokens, refresh tokens).
@@ -51,7 +58,10 @@ export class Encryptor {
 
 function parseKeys(spec: string): Map<string, Buffer> {
   const map = new Map<string, Buffer>();
-  for (const pair of spec.split(',').map((s) => s.trim()).filter(Boolean)) {
+  for (const pair of spec
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)) {
     const idx = pair.indexOf(':');
     if (idx <= 0) throw new Error('ENCRYPTION_KEYS entries must look like id:base64key.');
     const id = pair.slice(0, idx);

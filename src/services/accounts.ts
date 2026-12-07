@@ -28,7 +28,11 @@ export interface NewAccount {
 }
 
 /** Insert or refresh a connected account; tokens are encrypted and bound to the row id. */
-export async function upsertAccount(c: pg.PoolClient, deps: Deps, a: NewAccount): Promise<AccountRow> {
+export async function upsertAccount(
+  c: pg.PoolClient,
+  deps: Deps,
+  a: NewAccount,
+): Promise<AccountRow> {
   const row = await one<AccountRow>(
     c,
     `INSERT INTO accounts (id, brand_id, platform, remote_id, display_name, username, scopes, meta)
@@ -39,7 +43,16 @@ export async function upsertAccount(c: pg.PoolClient, deps: Deps, a: NewAccount)
        status = 'active', last_error = NULL, last_error_at = NULL,
        connected_at = now(), updated_at = now()
      RETURNING *`,
-    [randomUUID(), a.brandId, a.platform, a.remoteId, a.displayName, a.username ?? null, a.scopes ?? [], JSON.stringify(a.meta ?? {})],
+    [
+      randomUUID(),
+      a.brandId,
+      a.platform,
+      a.remoteId,
+      a.displayName,
+      a.username ?? null,
+      a.scopes ?? [],
+      JSON.stringify(a.meta ?? {}),
+    ],
   );
   const id = row!.id;
   const updated = await one<AccountRow>(
@@ -61,10 +74,16 @@ export async function upsertAccount(c: pg.PoolClient, deps: Deps, a: NewAccount)
 /** Decrypted access token for publishing. Google tokens are refreshed when close to expiry. */
 export async function accessToken(deps: Deps, account: AccountRow): Promise<string> {
   if (!account.token_ciphertext) {
-    throw new ToolError('account_no_token', `${account.platform} account "${account.display_name}" has no token.`, 'Reconnect it with get_connect_link.');
+    throw new ToolError(
+      'account_no_token',
+      `${account.platform} account "${account.display_name}" has no token.`,
+      'Reconnect it with get_connect_link.',
+    );
   }
   if (account.platform === 'google_drive') {
-    const fresh = account.token_expires_at && account.token_expires_at.getTime() - deps.now().getTime() > 120_000;
+    const fresh =
+      account.token_expires_at &&
+      account.token_expires_at.getTime() - deps.now().getTime() > 120_000;
     if (!fresh) return refreshGoogle(deps, account);
   }
   return deps.enc.decrypt(account.token_ciphertext, aad(account.id, 'access'));
@@ -72,23 +91,37 @@ export async function accessToken(deps: Deps, account: AccountRow): Promise<stri
 
 async function refreshGoogle(deps: Deps, account: AccountRow): Promise<string> {
   if (!account.refresh_ciphertext || !deps.cfg.GOOGLE_CLIENT_ID || !deps.cfg.GOOGLE_CLIENT_SECRET) {
-    throw new ToolError('drive_reconnect', 'Google Drive needs to be reconnected.', 'get_connect_link with platform="google_drive".');
+    throw new ToolError(
+      'drive_reconnect',
+      'Google Drive needs to be reconnected.',
+      'get_connect_link with platform="google_drive".',
+    );
   }
   const refresh = deps.enc.decrypt(account.refresh_ciphertext, aad(account.id, 'refresh'));
-  const g = new GoogleClient(deps.cfg.GOOGLE_CLIENT_ID, deps.cfg.GOOGLE_CLIENT_SECRET, deps.fetchFn);
+  const g = new GoogleClient(
+    deps.cfg.GOOGLE_CLIENT_ID,
+    deps.cfg.GOOGLE_CLIENT_SECRET,
+    deps.fetchFn,
+  );
   try {
     const t = await g.refresh(refresh);
     const expires = new Date(deps.now().getTime() + t.expires_in * 1000);
-    await deps.db.query('UPDATE accounts SET token_ciphertext = $2, token_expires_at = $3, last_error = NULL, updated_at = now() WHERE id = $1', [
-      account.id,
-      deps.enc.encrypt(t.access_token, aad(account.id, 'access')),
-      expires,
-    ]);
+    await deps.db.query(
+      'UPDATE accounts SET token_ciphertext = $2, token_expires_at = $3, last_error = NULL, updated_at = now() WHERE id = $1',
+      [account.id, deps.enc.encrypt(t.access_token, aad(account.id, 'access')), expires],
+    );
     return t.access_token;
   } catch (err) {
     if (err instanceof GoogleAuthError && err.revoked) {
-      await deps.db.query("UPDATE accounts SET status = 'needs_reconnect', last_error = $2, last_error_at = now() WHERE id = $1", [account.id, err.message]);
-      throw new ToolError('drive_reconnect', 'Google Drive access was revoked or expired.', 'get_connect_link with platform="google_drive", then try again.');
+      await deps.db.query(
+        "UPDATE accounts SET status = 'needs_reconnect', last_error = $2, last_error_at = now() WHERE id = $1",
+        [account.id, err.message],
+      );
+      throw new ToolError(
+        'drive_reconnect',
+        'Google Drive access was revoked or expired.',
+        'get_connect_link with platform="google_drive", then try again.',
+      );
     }
     throw err;
   }
@@ -100,9 +133,11 @@ export function accountHealth(a: AccountRow, now: Date): Record<string, unknown>
   if (a.token_expires_at && a.platform !== 'google_drive') {
     tokenDaysLeft = Math.floor((a.token_expires_at.getTime() - now.getTime()) / 86_400_000);
     if (tokenDaysLeft < 0) warnings.push('Token has expired: reconnect.');
-    else if (tokenDaysLeft <= 14) warnings.push(`Token expires in ${tokenDaysLeft} days: reconnect before then.`);
+    else if (tokenDaysLeft <= 14)
+      warnings.push(`Token expires in ${tokenDaysLeft} days: reconnect before then.`);
   }
-  if (a.status === 'needs_reconnect') warnings.push('Needs reconnect: call get_connect_link and send the link to the account owner.');
+  if (a.status === 'needs_reconnect')
+    warnings.push('Needs reconnect: call get_connect_link and send the link to the account owner.');
   return {
     account_id: a.id,
     platform: a.platform,
@@ -118,13 +153,19 @@ export function accountHealth(a: AccountRow, now: Date): Record<string, unknown>
   };
 }
 
-export async function listAccountsView(deps: Deps, caller: Caller, brandRef: string): Promise<Record<string, unknown>> {
+export async function listAccountsView(
+  deps: Deps,
+  caller: Caller,
+  brandRef: string,
+): Promise<Record<string, unknown>> {
   const brand = await requireBrand(deps, caller, brandRef);
   const rows = await listAccounts(deps.db, brand.id);
   return {
     brand_id: brand.id,
     accounts: rows.map((r) => accountHealth(r, deps.now())),
-    ...(rows.length === 0 ? { hint: 'No accounts yet. Call get_connect_link for facebook, linkedin or google_drive.' } : {}),
+    ...(rows.length === 0
+      ? { hint: 'No accounts yet. Call get_connect_link for facebook, linkedin or google_drive.' }
+      : {}),
   };
 }
 
@@ -144,10 +185,18 @@ export async function createConnectLink(
   const brand = await requireBrand(deps, caller, brandRef);
   const p = (platform === 'instagram' ? 'facebook' : platform) as ConnectPlatform;
   if (!CONNECT_PLATFORMS.includes(p)) {
-    throw new ToolError('platform_unsupported', `Connecting "${platform}" is not available yet.`, `Use one of: ${CONNECT_PLATFORMS.join(', ')} (instagram connects through facebook).`);
+    throw new ToolError(
+      'platform_unsupported',
+      `Connecting "${platform}" is not available yet.`,
+      `Use one of: ${CONNECT_PLATFORMS.join(', ')} (instagram connects through facebook).`,
+    );
   }
   if (!platformConfigured(deps, p)) {
-    throw new ToolError('platform_not_configured', `The server has no ${p} app credentials yet.`, 'An admin must set them in the server .env (see docs/SETUP.md).');
+    throw new ToolError(
+      'platform_not_configured',
+      `The server has no ${p} app credentials yet.`,
+      'An admin must set them in the server .env (see docs/SETUP.md).',
+    );
   }
   const token = randomToken('cl_');
   const expires = new Date(deps.now().getTime() + CONNECT_LINK_TTL_HOURS * 3_600_000);
@@ -156,7 +205,13 @@ export async function createConnectLink(
       'INSERT INTO connect_links (token_hash, brand_id, platform, created_by, expires_at) VALUES ($1, $2, $3, $4, $5)',
       [sha256Hex(token), brand.id, p, caller.actor.email ?? caller.actor.id, expires],
     );
-    await audit(c, { brandId: brand.id, actor: caller.actor, action: 'connect.link', target: p, result: 'ok' });
+    await audit(c, {
+      brandId: brand.id,
+      actor: caller.actor,
+      action: 'connect.link',
+      target: p,
+      result: 'ok',
+    });
   });
   return {
     url: `${deps.cfg.PUBLIC_BASE_URL}/connect/${token}`,
@@ -171,8 +226,17 @@ export async function createConnectLink(
   };
 }
 
-export async function requireAccount(deps: Deps, brandId: string, accountId: string): Promise<AccountRow> {
+export async function requireAccount(
+  deps: Deps,
+  brandId: string,
+  accountId: string,
+): Promise<AccountRow> {
   const a = await getAccount(deps.db, brandId, accountId);
-  if (!a) throw new ToolError('account_not_found', `Account ${accountId} is not connected to this brand.`, 'Call list_accounts.');
+  if (!a)
+    throw new ToolError(
+      'account_not_found',
+      `Account ${accountId} is not connected to this brand.`,
+      'Call list_accounts.',
+    );
   return a;
 }

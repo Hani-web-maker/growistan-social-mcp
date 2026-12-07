@@ -45,7 +45,12 @@ export class S3Storage implements Storage {
 
   async putPrivate(key: string, body: Buffer, mime: string): Promise<void> {
     await this.s3.send(
-      new PutObjectCommand({ Bucket: this.cfg.S3_BUCKET_PRIVATE, Key: key, Body: body, ContentType: mime }),
+      new PutObjectCommand({
+        Bucket: this.cfg.S3_BUCKET_PRIVATE,
+        Key: key,
+        Body: body,
+        ContentType: mime,
+      }),
     );
   }
 

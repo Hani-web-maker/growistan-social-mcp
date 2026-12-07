@@ -158,8 +158,10 @@ export function validateForPlatform(
       changes.push(`crop to ${ratioLabel(im.max_ratio.value)} (image is ${ratio.toFixed(2)}:1)`);
     }
     if (m.width > im.max_width.value) changes.push(`resize to ${im.max_width.value}px wide`);
-    if (im.max_pixels && m.width * m.height > im.max_pixels.value) changes.push('reduce resolution');
-    if (m.bytes > im.max_bytes.value) changes.push(`compress below ${Math.floor(im.max_bytes.value / 1048576)} MB`);
+    if (im.max_pixels && m.width * m.height > im.max_pixels.value)
+      changes.push('reduce resolution');
+    if (m.bytes > im.max_bytes.value)
+      changes.push(`compress below ${Math.floor(im.max_bytes.value / 1048576)} MB`);
     if (im.min_width && m.width < im.min_width.value) {
       issues.push({
         severity: 'error',

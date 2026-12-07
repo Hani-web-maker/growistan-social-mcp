@@ -15,7 +15,11 @@ export interface Fact<T> {
   verified: boolean;
 }
 
-const fact = <T>(value: T, source: string, verified = false): Fact<T> => ({ value, source, verified });
+const fact = <T>(value: T, source: string, verified = false): Fact<T> => ({
+  value,
+  source,
+  verified,
+});
 
 export interface ImageRules {
   /** MIME types the platform accepts. We always deliver `output_mime`. */
@@ -51,11 +55,16 @@ export interface PlatformRules {
 const FB_PHOTOS = 'https://developers.facebook.com/docs/graph-api/reference/page/photos/';
 const FB_FEED = 'https://developers.facebook.com/docs/graph-api/reference/page/feed/';
 const IG_PUB = 'https://developers.facebook.com/docs/instagram-platform/content-publishing/';
-const IG_MEDIA = 'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media';
-const IG_LIMIT = 'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit';
-const LI_POSTS = 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api';
-const LI_IMAGES = 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api';
-const LI_MULTI = 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api';
+const IG_MEDIA =
+  'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media';
+const IG_LIMIT =
+  'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit';
+const LI_POSTS =
+  'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api';
+const LI_IMAGES =
+  'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api';
+const LI_MULTI =
+  'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api';
 
 export const RULES: Record<string, PlatformRules> = {
   facebook: {
@@ -63,7 +72,10 @@ export const RULES: Record<string, PlatformRules> = {
     label: 'Facebook Page',
     caption_max: fact(63_206, FB_FEED),
     media_required: false,
-    first_comment: fact(true, 'https://developers.facebook.com/docs/graph-api/reference/object/comments/'),
+    first_comment: fact(
+      true,
+      'https://developers.facebook.com/docs/graph-api/reference/object/comments/',
+    ),
     links_clickable_in_caption: fact(true, FB_FEED, true),
     image: {
       accepted_mimes: fact(['image/jpeg', 'image/png', 'image/gif', 'image/webp'], FB_PHOTOS),
@@ -83,9 +95,13 @@ export const RULES: Record<string, PlatformRules> = {
     hashtags_max: fact(30, IG_MEDIA, true),
     mentions_max: fact(20, IG_MEDIA),
     media_required: true,
-    first_comment: fact(true, 'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments'),
+    first_comment: fact(
+      true,
+      'https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments',
+    ),
     links_clickable_in_caption: fact(false, IG_PUB, true),
-    link_advice: 'Instagram captions have no clickable links: write "link in bio" and keep the URL out of the caption.',
+    link_advice:
+      'Instagram captions have no clickable links: write "link in bio" and keep the URL out of the caption.',
     image: {
       accepted_mimes: fact(['image/jpeg'], IG_MEDIA, true),
       output_mime: 'image/jpeg',
@@ -98,8 +114,16 @@ export const RULES: Record<string, PlatformRules> = {
     carousel: { min: 2, max: fact(10, IG_PUB) },
     video_publishing_supported: false,
     rate_limits: [
-      { what: 'API-published posts per IG account', limit: fact(50, IG_LIMIT), window: 'rolling 24 h' },
-      { what: 'media containers created per IG account', limit: fact(400, IG_PUB), window: 'rolling 24 h' },
+      {
+        what: 'API-published posts per IG account',
+        limit: fact(50, IG_LIMIT),
+        window: 'rolling 24 h',
+      },
+      {
+        what: 'media containers created per IG account',
+        limit: fact(400, IG_PUB),
+        window: 'rolling 24 h',
+      },
     ],
     notes: [
       'Instagram downloads media from a public HTTPS URL (we serve renditions from MEDIA_PUBLIC_BASE_URL).',
@@ -111,7 +135,10 @@ export const RULES: Record<string, PlatformRules> = {
     label: 'LinkedIn (personal profile)',
     caption_max: fact(3_000, LI_POSTS),
     media_required: false,
-    first_comment: fact(true, 'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/comments-api'),
+    first_comment: fact(
+      true,
+      'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/comments-api',
+    ),
     links_clickable_in_caption: fact(true, LI_POSTS, true),
     image: {
       accepted_mimes: fact(['image/jpeg', 'image/png', 'image/gif'], LI_IMAGES),
@@ -144,7 +171,9 @@ export const RULES: Record<string, PlatformRules> = {
     carousel: { min: 2, max: fact(10, 'internal', true) },
     video_publishing_supported: false,
     rate_limits: [],
-    notes: ['Publishes to an in-process log. #fail forces a retryable error, #fatal a permanent one.'],
+    notes: [
+      'Publishes to an in-process log. #fail forces a retryable error, #fatal a permanent one.',
+    ],
   },
 };
 
