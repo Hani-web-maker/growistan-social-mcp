@@ -25,36 +25,36 @@ follow the screen and tell us what it said.
 3. **Use cases** — select both:
    - **Manage everything on your Page** (Pages API)
    - **Manage messaging & content on Instagram** — pick the variant **"API setup
-     with Facebook login"** (Instagram API with Facebook Login), *not* the
+     with Facebook login"** (Instagram API with Facebook Login), _not_ the
      Instagram-login variant. **VERIFY** exact label.
 4. **Business**: choose your Growistan Business Portfolio.
 5. Finish → you land on the App Dashboard. The app is in **Development mode**. Leave it there.
 
 ## 2. Add the permissions to each use case
 
-App Dashboard → **Use cases** → *Customize* on each one → add these permissions
+App Dashboard → **Use cases** → _Customize_ on each one → add these permissions
 (the ones already marked "added by default" stay):
 
 **Manage everything on your Page**
 
-| Permission | Why we need it |
-|---|---|
-| `pages_show_list` | list your Pages at connect time (default) |
-| `business_management` | Pages owned through a Business Portfolio (default) |
-| `pages_read_engagement` | read posts, permalinks, basic engagement |
-| `pages_manage_posts` | create / delete Page posts, photos, videos |
-| `pages_manage_engagement` | first comment, replies, hide comments (Phase 3) |
-| `pages_read_user_content` | read comments on Page posts (Phase 3) |
-| `read_insights` | Page and post insights (Phase 3) |
+| Permission                | Why we need it                                     |
+| ------------------------- | -------------------------------------------------- |
+| `pages_show_list`         | list your Pages at connect time (default)          |
+| `business_management`     | Pages owned through a Business Portfolio (default) |
+| `pages_read_engagement`   | read posts, permalinks, basic engagement           |
+| `pages_manage_posts`      | create / delete Page posts, photos, videos         |
+| `pages_manage_engagement` | first comment, replies, hide comments (Phase 3)    |
+| `pages_read_user_content` | read comments on Page posts (Phase 3)              |
+| `read_insights`           | Page and post insights (Phase 3)                   |
 
 **Instagram (API setup with Facebook login)**
 
-| Permission | Why we need it |
-|---|---|
-| `instagram_basic` | read the IG account and media |
-| `instagram_content_publish` | publish images, carousels, Reels |
+| Permission                  | Why we need it                         |
+| --------------------------- | -------------------------------------- |
+| `instagram_basic`           | read the IG account and media          |
+| `instagram_content_publish` | publish images, carousels, Reels       |
 | `instagram_manage_comments` | first comment, replies, hide (Phase 3) |
-| `instagram_manage_insights` | IG insights (Phase 3) |
+| `instagram_manage_insights` | IG insights (Phase 3)                  |
 
 ## 3. Facebook Login for Business → settings
 
@@ -70,7 +70,7 @@ App Dashboard → **Facebook Login for Business** → **Settings**:
 
 ## 4. Create a Login configuration (gives you the Configuration ID)
 
-Facebook Login for Business uses a saved *configuration* instead of a scope list.
+Facebook Login for Business uses a saved _configuration_ instead of a scope list.
 
 App Dashboard → **Facebook Login for Business** → **Configurations** → **Create configuration**:
 
@@ -92,8 +92,8 @@ App Dashboard → **App settings → Basic**:
 - [ ] App domains: `social.growistan.com`
 - [ ] Privacy Policy URL: `https://growistan.com/privacy-policy` (must load publicly)
 - [ ] Terms of Service URL: `https://growistan.com/terms` (optional now, needed for App Review)
-- [ ] User data deletion: *Data deletion instructions URL* → `https://growistan.com/data-deletion`
-- [ ] App icon (1024×1024) and Category: *Business and pages*
+- [ ] User data deletion: _Data deletion instructions URL_ → `https://growistan.com/data-deletion`
+- [ ] App icon (1024×1024) and Category: _Business and pages_
 - [ ] Save. Copy the **App ID** and the **App Secret** (Show).
 
 ## 6. Roles (Development mode only works for people with a role)
@@ -122,7 +122,7 @@ You may send us the **App ID** and **Configuration ID** in chat (they are not se
 
 ## 8. After deploy: connect the accounts
 
-Ask Claude: *"Give me the connect link for Growistan Ventures on Facebook."*
+Ask Claude: _"Give me the connect link for Growistan Ventures on Facebook."_
 Open the link, log in, tick the Page and its Instagram account, and finish.
 `list_accounts` then shows both accounts as healthy.
 

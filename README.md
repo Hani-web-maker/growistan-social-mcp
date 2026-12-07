@@ -17,15 +17,15 @@ the `phase-1` branch. See `docs/` for setup, design notes and open verification 
 
 ## Documentation
 
-| File | What it is |
-|---|---|
-| `docs/setup/META-APP.md` | Meta app checklist (do this first) |
-| `docs/SETUP.md` | VPS, env and every platform app, step by step (Roman Urdu + English) |
-| `docs/CONNECT-TO-CLAUDE.md` | Adding the custom connector in Claude |
-| `docs/TOOLS.md` | Every MCP tool with an example call |
-| `docs/RUNBOOK.md` | Token expired, account restricted, API version retired, restore from backup |
-| `docs/VERIFY.md` | Every platform fact we could not confirm against official docs |
-| `docs/design/` | One design note per component |
+| File                        | What it is                                                                  |
+| --------------------------- | --------------------------------------------------------------------------- |
+| `docs/setup/META-APP.md`    | Meta app checklist (do this first)                                          |
+| `docs/SETUP.md`             | VPS, env and every platform app, step by step (Roman Urdu + English)        |
+| `docs/CONNECT-TO-CLAUDE.md` | Adding the custom connector in Claude                                       |
+| `docs/TOOLS.md`             | Every MCP tool with an example call                                         |
+| `docs/RUNBOOK.md`           | Token expired, account restricted, API version retired, restore from backup |
+| `docs/VERIFY.md`            | Every platform fact we could not confirm against official docs              |
+| `docs/design/`              | One design note per component                                               |
 
 ## Licence
 

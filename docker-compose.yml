@@ -1,0 +1,138 @@
+# Growistan Social MCP: production stack for one VPS.
+# Start: ./deploy/install.sh (first time) or `docker compose up -d --build`.
+# Secrets live only in .env on the server (never in git).
+name: growistan-social
+
+x-app: &app
+  build: .
+  image: growistan-social-mcp:latest
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://growistan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/growistan
+    REDIS_URL: redis://redis:6379
+    S3_ENDPOINT: http://garage:3900
+    S3_FORCE_PATH_STYLE: 'true'
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+    garage: { condition: service_started }
+  logging: &logging
+    driver: json-file
+    options: { max-size: '20m', max-file: '5' }
+
+services:
+  app:
+    <<: *app
+    command: ['node', 'dist/main.js']
+    expose: ['3000']
+
+  worker:
+    <<: *app
+    command: ['node', 'dist/worker-main.js']
+    healthcheck: { disable: true }
+    stop_grace_period: 70s
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: growistan
+      POSTGRES_DB: growistan
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: ['pgdata:/var/lib/postgresql/data']
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U growistan -d growistan']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      [
+        'redis-server',
+        '--appendonly',
+        'yes',
+        '--maxmemory',
+        '128mb',
+        '--maxmemory-policy',
+        'allkeys-lru',
+      ]
+    volumes: ['redisdata:/data']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  # S3-compatible object storage (replaces MinIO, whose community images were discontinued).
+  garage:
+    image: dxflrs/garage:v2.1.0
+    restart: unless-stopped
+    volumes:
+      - ./deploy/garage.toml:/etc/garage.toml:ro
+      - garage-meta:/var/lib/garage/meta
+      - garage-data:/var/lib/garage/data
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?set GARAGE_RPC_SECRET in .env}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?set GARAGE_ADMIN_TOKEN in .env}
+    expose: ['3900', '3902']
+    logging: *logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ['80:80', '443:443', '443:443/udp']
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    environment:
+      SERVER_DOMAIN: ${SERVER_DOMAIN:-social.growistan.com}
+      MEDIA_DOMAIN: ${MEDIA_DOMAIN:-media.growistan.com}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    depends_on: [app, garage]
+    logging: *logging
+
+  # Nightly database dump, kept 14 days, in ./backups on the host.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: ['./backups:/backups']
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        while true; do
+          f=/backups/growistan-$$(date -u +%Y%m%dT%H%M%SZ).sql.gz
+          if pg_dump -h postgres -U growistan -d growistan | gzip > "$$f.tmp"; then mv "$$f.tmp" "$$f"; echo "backup ok $$f"; else rm -f "$$f.tmp"; echo "backup FAILED"; fi
+          find /backups -name 'growistan-*.sql.gz' -mtime +14 -delete
+          sleep 86400
+        done
+    depends_on:
+      postgres: { condition: service_healthy }
+    logging: *logging
+
+  # Optional uptime monitor: `docker compose --profile monitoring up -d`, then open
+  # http://localhost:3001 through an SSH tunnel (ssh -L 3001:127.0.0.1:3001 root@VPS).
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    restart: unless-stopped
+    profiles: ['monitoring']
+    ports: ['127.0.0.1:3001:3001']
+    volumes: ['kuma:/app/data']
+    logging: *logging
+
+volumes:
+  pgdata:
+  redisdata:
+  garage-meta:
+  garage-data:
+  caddy-data:
+  caddy-config:
+  kuma:
