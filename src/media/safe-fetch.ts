@@ -13,7 +13,10 @@ import { ToolError } from '../lib/errors.js';
  * - size is capped while streaming; a timeout covers the whole download.
  */
 
-const blocked = new BlockList();
+// Separate lists per family: Node's BlockList matches IPv4 addresses against IPv4-mapped IPv6
+// rules (and vice versa), so one shared list with ::ffff:0:0/96 would block every IPv4 address.
+const blocked4 = new BlockList();
+const blocked6 = new BlockList();
 for (const [net, prefix] of [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
@@ -30,7 +33,7 @@ for (const [net, prefix] of [
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
 ] as const) {
-  blocked.addSubnet(net, prefix, 'ipv4');
+  blocked4.addSubnet(net, prefix, 'ipv4');
 }
 for (const [net, prefix] of [
   ['::', 128],
@@ -43,7 +46,7 @@ for (const [net, prefix] of [
   ['fe80::', 10],
   ['ff00::', 8],
 ] as const) {
-  blocked.addSubnet(net, prefix, 'ipv6');
+  blocked6.addSubnet(net, prefix, 'ipv6');
 }
 
 export function isPublicAddress(ip: string): boolean {
@@ -51,9 +54,9 @@ export function isPublicAddress(ip: string): boolean {
   if (family === 0) return false;
   if (family === 6 && ip.toLowerCase().startsWith('::ffff:')) {
     const v4 = ip.slice(7);
-    if (isIP(v4) === 4) return !blocked.check(v4, 'ipv4');
+    if (isIP(v4) === 4) return !blocked4.check(v4, 'ipv4');
   }
-  return !blocked.check(ip, family === 4 ? 'ipv4' : 'ipv6');
+  return family === 4 ? !blocked4.check(ip, 'ipv4') : !blocked6.check(ip, 'ipv6');
 }
 
 export interface SafeFetchOptions {

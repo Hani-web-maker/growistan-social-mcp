@@ -33,7 +33,7 @@ beforeAll(async () => {
   base = `http://localhost:${port}`;
   const { app } = createApp(deps);
   await new Promise<void>((resolve) => {
-    server = app.listen(port, resolve);
+    server = app.listen(port, () => resolve());
   });
   await deps.db.query('INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)', [
     sha256Hex(SESSION),

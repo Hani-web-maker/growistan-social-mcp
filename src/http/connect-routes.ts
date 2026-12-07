@@ -58,13 +58,22 @@ export function connectRoutes(deps: Deps): Router {
   const google = () =>
     new GoogleClient(deps.cfg.GOOGLE_CLIENT_ID!, deps.cfg.GOOGLE_CLIENT_SECRET!, deps.fetchFn);
 
-  const fail = (res: express.Response, msg: string, status = 400) =>
+  const fail = (res: express.Response, msg: string, status = 400, fix?: string) =>
     page(
       res,
       status,
       'Connection failed',
-      `<h1>Connection failed</h1><p>${esc(msg)}</p><p class="muted">Ask for a new link if this one expired.</p>`,
+      `<h1>Connection failed</h1><p>${esc(msg)}</p>${fix ? `<div class="box">${esc(fix)}</div>` : ''}<p class="muted">Ask for a new link if this one expired.</p>`,
     );
+  const failErr = (res: express.Response, err: unknown) => {
+    const e = err as { message?: string; fix?: unknown };
+    return fail(
+      res,
+      e.message ?? 'Unknown error',
+      502,
+      typeof e.fix === 'string' ? e.fix : undefined,
+    );
+  };
 
   async function consumeLink(c: Parameters<typeof one>[0], id: string): Promise<boolean> {
     const row = await one(
@@ -146,7 +155,7 @@ export function connectRoutes(deps: Deps): Router {
       );
     } catch (err) {
       deps.log.error({ err }, 'meta connect failed');
-      return fail(res, (err as Error).message, 502);
+      return failErr(res, err);
     }
   });
 
@@ -251,7 +260,7 @@ export function connectRoutes(deps: Deps): Router {
       );
     } catch (err) {
       deps.log.error({ err }, 'linkedin connect failed');
-      return fail(res, (err as Error).message, 502);
+      return failErr(res, err);
     }
   });
 
@@ -306,7 +315,7 @@ export function connectRoutes(deps: Deps): Router {
       );
     } catch (err) {
       deps.log.error({ err }, 'google drive connect failed');
-      return fail(res, (err as Error).message, 502);
+      return failErr(res, err);
     }
   });
 

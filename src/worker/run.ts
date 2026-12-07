@@ -15,6 +15,8 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
   let wake: (() => void) | null = null;
   listener.on('notification', () => wake?.());
   await listener.query(`LISTEN ${DUE_CHANNEL}`);
+  // One abort listener for the process lifetime (not one per poll).
+  signal.addEventListener('abort', () => wake?.(), { once: true });
   let lastHourly = 0;
   deps.log.info({ worker: publisher.workerId }, 'worker started');
   try {
@@ -32,13 +34,13 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
       } catch (err) {
         deps.log.error({ err }, 'worker tick failed');
       }
+      if (signal.aborted) break;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, deps.cfg.WORKER_POLL_MS);
         wake = () => {
           clearTimeout(timer);
           resolve();
         };
-        signal.addEventListener('abort', () => wake?.(), { once: true });
       });
       wake = null;
     }
