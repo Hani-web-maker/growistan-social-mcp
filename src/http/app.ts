@@ -146,13 +146,11 @@ export function createApp(
     } catch (rej) {
       const ms = (rej as { msBeforeNext?: number }).msBeforeNext ?? 60_000;
       res.setHeader('Retry-After', String(Math.ceil(ms / 1000)));
-      res
-        .status(429)
-        .json({
-          jsonrpc: '2.0',
-          error: { code: -32000, message: `Rate limit: wait ${Math.ceil(ms / 1000)} s.` },
-          id: null,
-        });
+      res.status(429).json({
+        jsonrpc: '2.0',
+        error: { code: -32000, message: `Rate limit: wait ${Math.ceil(ms / 1000)} s.` },
+        id: null,
+      });
     }
   };
 
