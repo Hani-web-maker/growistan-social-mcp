@@ -118,6 +118,7 @@ CREATE TABLE approvals (
   kind         text NOT NULL CHECK (kind IN ('post', 'policy')),
   subject_id   uuid,
   token_hash   text NOT NULL UNIQUE,
+  token_ciphertext text NOT NULL,
   status       text NOT NULL DEFAULT 'pending'
                CHECK (status IN ('pending', 'approved', 'rejected', 'expired', 'superseded')),
   payload      jsonb NOT NULL DEFAULT '{}'::jsonb,

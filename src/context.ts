@@ -1,0 +1,30 @@
+import type { Config } from './config.js';
+import type { Db } from './db/pool.js';
+import type { Actor } from './domain.js';
+import type { Encryptor } from './lib/crypto.js';
+import type { Logger } from './lib/logger.js';
+import type { Storage } from './media/storage.js';
+import type { AdapterRegistry } from './adapters/registry.js';
+
+export type FetchFn = typeof fetch;
+
+/** Process-wide dependencies. Everything outbound goes through `fetchFn` (tests use fixtures). */
+export interface Deps {
+  cfg: Config;
+  db: Db;
+  enc: Encryptor;
+  log: Logger;
+  storage: Storage;
+  fetchFn: FetchFn;
+  adapters: AdapterRegistry;
+  now: () => Date;
+  /** Wakes the worker when something becomes due now (pg NOTIFY). */
+  notifyDue?: () => Promise<void>;
+}
+
+/** Who is calling, and which brands they may touch. */
+export interface Caller {
+  actor: Actor;
+  /** Phase 1: every allow-listed approver sees every brand. Phase 4 narrows this per user. */
+  brandAccess: 'all' | string[];
+}
