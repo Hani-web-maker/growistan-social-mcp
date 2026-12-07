@@ -28,7 +28,7 @@ export interface RuleIssue {
 }
 
 const HASHTAG_RE = /(^|[^\p{L}\p{N}_&])#[\p{L}\p{N}_]+/gu;
-const MENTION_RE = /(^|[^\p{L}\p{N}_])@[A-Za-z0-9._]+/g;
+const MENTION_RE = /(^|[^\p{L}\p{N}_])@[A-Za-z0-9._]+/gu;
 const URL_RE = /https?:\/\/\S+/i;
 
 export function countHashtags(text: string): number {

@@ -5,15 +5,17 @@ const bool = z
   .default('false')
   .transform((v) => v === 'true' || v === '1');
 
-const csv = z
-  .string()
-  .default('')
-  .transform((v) =>
-    v
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+const csvWithDefault = (def: string) =>
+  z
+    .string()
+    .default(def)
+    .transform((v) =>
+      v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+const csv = csvWithDefault('');
 
 const optionalString = z
   .string()
@@ -45,7 +47,7 @@ const EnvSchema = z.object({
   GOOGLE_CLIENT_SECRET: optionalString,
 
   /** Redirect URIs an MCP client may register (exact), plus loopback is always allowed. */
-  OAUTH_ALLOWED_REDIRECT_URIS: csv.default(
+  OAUTH_ALLOWED_REDIRECT_URIS: csvWithDefault(
     'https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback',
   ),
   OAUTH_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).default(3600),
