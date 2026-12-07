@@ -22,13 +22,25 @@ import {
 const API = 'https://api.linkedin.com/rest';
 const RESERVED = /[\\|{}@[\]()<>*_~]/g;
 
-/** Posts API "little text": escape reserved characters, keep hashtags clickable. */
+/**
+ * Posts API "little text": escape reserved characters, keep hashtags clickable.
+ * Hashtags are found on the raw text first (so "#growth_2026" stays one tag), then each
+ * plain segment is escaped. Docs: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/little-text-format
+ */
 export function toLittleText(text: string): string {
-  const escaped = text.replace(RESERVED, (c) => `\\${c}`);
-  return escaped.replace(
-    /(^|\s)#([\p{L}\p{N}_]+)/gu,
-    (_m, pre: string, tag: string) => `${pre}{hashtag|\\#|${tag}}`,
-  );
+  const esc = (t: string) => t.replace(RESERVED, (c) => `\\${c}`);
+  const out: string[] = [];
+  const re = /(^|\s)#([\p{L}\p{N}_]+)/gu;
+  let last = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const start = m.index + m[1]!.length;
+    out.push(esc(text.slice(last, start)));
+    // VERIFY: reserved characters inside a hashtag template are escaped like plain text.
+    out.push(`{hashtag|\\#|${esc(m[2]!)}}`);
+    last = start + 1 + m[2]!.length;
+  }
+  out.push(esc(text.slice(last)));
+  return out.join('');
 }
 
 export class LinkedInAdapter implements PlatformAdapter {
