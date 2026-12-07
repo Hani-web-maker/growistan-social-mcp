@@ -131,7 +131,7 @@ function localDay(d: Date, tz: string): string {
 }
 
 function fmtLocal(d: Date, tz: string): string {
-  return DateTime.fromJSDate(d, { zone: tz }).toFormat("yyyy-LL-dd HH:mm '('ZZZZ')'");
+  return DateTime.fromJSDate(d, { zone: tz }).toFormat("yyyy-LL-dd HH:mm '(UTC'ZZ')'");
 }
 
 export function evaluatePost(input: PolicyInput): PolicyDecision {
