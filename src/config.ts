@@ -80,6 +80,12 @@ const EnvSchema = z.object({
   META_APP_ID: optionalString,
   META_APP_SECRET: optionalString,
   META_LOGIN_CONFIG_ID: optionalString,
+  /**
+   * Meta App Review state (src/rules/access.ts). `development` (the default): the app is in
+   * Development mode, only people with a role on it can connect. `approved`: Live mode.
+   * `pending`: no live calls at all.
+   */
+  META_APP_REVIEW: z.enum(['pending', 'development', 'approved']).default('development'),
   // Verified 2026-12-08 (developers.facebook.com/docs/graph-api/changelog/): v26.0 introduced
   // 2026-07-29, available until TBD; v27.0 (2026-11-04) is the latest. Raise after testing.
   META_GRAPH_VERSION: z

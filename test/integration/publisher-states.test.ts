@@ -16,6 +16,7 @@ import {
 } from '../../src/adapters/types.js';
 import { AdapterRegistry } from '../../src/adapters/registry.js';
 import { ToolError } from '../../src/lib/errors.js';
+import { GATES } from '../../src/rules/access.js';
 import { setPolicy, upsertBrand } from '../../src/services/brands.js';
 import { importMedia } from '../../src/services/media.js';
 import { createPost, getPost } from '../../src/services/posts.js';
@@ -139,6 +140,18 @@ describe('publish exits', () => {
     const p = await post(await brand());
     const bare = new Publisher({ ...deps.worker, adapters: new AdapterRegistry() }, noAlert);
     await bare.tick();
+    expect(await target(p)).toMatchObject({ status: 'failed', error_code: 'platform_disabled' });
+  });
+
+  it('a platform whose access is disabled fails even with its adapter registered', async () => {
+    const p = await post(await brand());
+    const gate = GATES.mock!;
+    GATES.mock = { level: () => 'disabled' };
+    try {
+      await new Publisher(deps.worker, noAlert).tick();
+    } finally {
+      GATES.mock = gate;
+    }
     expect(await target(p)).toMatchObject({ status: 'failed', error_code: 'platform_disabled' });
   });
 

@@ -268,6 +268,30 @@ describe('control tools', () => {
   });
 });
 
+describe('get_platform_rules', () => {
+  it('returns the compact rules with API access per platform', async () => {
+    const all = await call('get_platform_rules');
+    expect(all.error).toBe(false);
+    const names = all.body.platforms.map((p: { platform: string }) => p.platform);
+    expect(names).toEqual(expect.arrayContaining(['facebook', 'instagram', 'linkedin']));
+    expect(names).not.toContain('mock');
+    const ig = (await call('get_platform_rules', { platforms: ['instagram'] })).body.platforms[0];
+    expect(ig).toMatchObject({
+      platform: 'instagram',
+      carousel_max: 20,
+      access: 'development',
+      issue_url: expect.stringMatching(/\/issues\/1$/),
+      go_live: 'META_APP_REVIEW=approved',
+    });
+    expect(ig.access_notice).toMatch(/Development mode/);
+    const li = (await call('get_platform_rules', { platforms: ['linkedin'] })).body.platforms[0];
+    expect(li).toMatchObject({ access: 'live' });
+    expect(li.issue_url).toBeUndefined();
+    const bad = await call('get_platform_rules', { platforms: ['myspace'] });
+    expect(bad).toMatchObject({ error: true, body: { error: 'platform_unsupported' } });
+  });
+});
+
 describe('resources and prompts', () => {
   it('serves platform rules and the brand kit', async () => {
     const rules = await client.readResource({ uri: 'rules://platforms' });

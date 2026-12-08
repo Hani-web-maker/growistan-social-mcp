@@ -17,5 +17,6 @@ against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VE
 | [metrics-delete.md](metrics-delete.md) | Metrics windows, deleting posts, token-expiry warnings       |
 | [backups.md](backups.md)               | Encrypted backups, media sync, restore drill, secret scrub   |
 | [verify-2026-12.md](verify-2026-12.md) | VERIFY facts checked against live docs: corrections, sources |
+| [access.md](access.md)                 | Platform API approval levels; going live by config only      |
 | [adapters.md](adapters.md)             | Facebook, Instagram, LinkedIn adapters; error classes        |
 | [tool-design.md](tool-design.md)       | MCP tool surface and conventions                             |

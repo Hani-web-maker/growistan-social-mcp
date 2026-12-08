@@ -26,6 +26,17 @@ Times are shown as `YYYY-MM-DD HH:mm Zone (UTC±hh:mm)` next to ISO UTC.
 | `list_media {brand, tag?, kind?, unused?, cursor?, limit?}` | Library, newest first.                                                                                                                                                                                  |
 | `prepare_media {brand, media_id, platforms, format?}`       | Builds platform renditions now (otherwise done at publish time); returns public URLs and what was changed. Videos convert in the background: `status: processing` first, then `ready` (+ `cover_url`).  |
 
+## Platforms
+
+| Tool                              | What it does                                                                                                                                                                                                                                                                 |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_platform_rules {platforms?}` | Caption, hashtag, image, carousel and video limits per platform, plus API access: `live`, `development` (works within the platform's limits for unreviewed apps, explained in `access_notice`), `awaiting_api_approval` (drafts only; `issue_url`, `go_live`) or `disabled`. |
+
+A platform waiting for its API approval returns
+`{"error": "awaiting_api_approval", "details": {"platform", "issue"}}` from `get_connect_link`
+and from `create_post`/`update_post` for anything but a draft; a post already queued fails
+with the same code. See [design/access.md](design/access.md).
+
 ## Posts
 
 | `validate_post {...same as create_post}`                                                                                             | Dry check: per-platform issues (`error` / `auto_fix` / `warning`) with fixes and the policy outcome. Saves nothing.                                                                                                                                        |

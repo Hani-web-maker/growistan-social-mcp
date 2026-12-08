@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { withScope } from '../db/scope.js';
 import type { Deps } from '../context.js';
+import { platformAccess } from '../rules/access.js';
 import {
   audit,
   getGlobalKill,
@@ -205,7 +206,18 @@ export class Publisher {
         );
         return;
       }
-      const adapter = this.deps.adapters.get(t.platform);
+      const access = platformAccess(this.deps.cfg, t.platform);
+      if (access.access === 'awaiting_api_approval') {
+        await this.finishFailed(
+          t,
+          'failed',
+          'awaiting_api_approval',
+          `${t.platform} is waiting for the platform's API approval (${access.issue_url}).`,
+          `Once an admin sets ${access.go_live} on the server, retry_post.`,
+        );
+        return;
+      }
+      const adapter = access.access === 'disabled' ? undefined : this.deps.adapters.get(t.platform);
       if (!adapter) {
         await this.finishFailed(
           t,

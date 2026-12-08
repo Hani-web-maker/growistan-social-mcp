@@ -23,6 +23,7 @@ import {
   type PolicyDecision,
 } from '../policy/engine.js';
 import { validateForPlatform, type RuleIssue } from '../rules/validate.js';
+import { requireLiveApi } from '../rules/access.js';
 import { approvalUrl, createApproval } from './approvals.js';
 import { policyOf, requireBrand } from './brands.js';
 import { queueVideoRendition, requireMedia, variantFor, type MediaRow } from './media.js';
@@ -203,6 +204,7 @@ function resolveTargets(
       );
     }
     const a = matches[0]!;
+    if (!draft) requireLiveApi(deps.cfg, a.platform);
     if (!deps.adapters.get(a.platform)) {
       throw new ToolError(
         'platform_disabled',

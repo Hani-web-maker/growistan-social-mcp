@@ -10,6 +10,7 @@ import { ToolError } from '../lib/errors.js';
 import { GoogleAuthError, GoogleClient } from '../connect/google.js';
 import { requireBrand } from './brands.js';
 import { registerToken } from '../lib/secrets.js';
+import { requireLiveApi } from '../rules/access.js';
 
 export const CONNECT_LINK_TTL_HOURS = 24;
 
@@ -203,6 +204,7 @@ export async function createConnectLink(
         'An admin must set them in the server .env (see docs/SETUP.md).',
       );
     }
+    const access = requireLiveApi(deps.cfg, platform);
     const token = randomToken('cl_');
     const expires = new Date(deps.now().getTime() + CONNECT_LINK_TTL_HOURS * 3_600_000);
     await tx(deps.db, async (c) => {
@@ -222,6 +224,7 @@ export async function createConnectLink(
       url: `${deps.cfg.PUBLIC_BASE_URL}/connect/${token}`,
       platform: p,
       expires_at: expires.toISOString(),
+      ...(access.access_notice ? { access_notice: access.access_notice } : {}),
       instructions:
         p === 'facebook'
           ? 'Send this link to the Page admin. They log in to Facebook, choose the Page (and its linked Instagram account), and confirm. One-time use, valid 24 h.'

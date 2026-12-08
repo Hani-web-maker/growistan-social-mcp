@@ -20,6 +20,7 @@ import { deletePublishedPost } from '../services/delete.js';
 import { getPostMetrics } from '../services/metrics.js';
 import { formatLocal } from '../lib/time.js';
 import { PolicyPatchSchema } from '../policy/schema.js';
+import { platformAccess } from '../rules/access.js';
 import { compactRules, RULES, RULES_VERSION } from '../rules/platforms.js';
 import { createConnectLink, listAccountsView } from '../services/accounts.js';
 import {
@@ -252,6 +253,31 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     }),
     { idempotent: true },
     (a) => prepareMedia(deps, caller, a),
+  );
+
+  tool(
+    'get_platform_rules',
+    'Posting rules per platform (caption and hashtag limits, image and carousel limits, video formats with duration, ratio and size) and where the platform stands with its API approval: access is live, development (works with the platform limits named in access_notice), awaiting_api_approval (nothing can be sent yet; drafts only; issue_url has the checklist) or disabled. The full rules with sources are the rules://platforms resource.',
+    z.object({
+      platforms: z
+        .array(z.string().min(1).max(40))
+        .max(20)
+        .optional()
+        .describe('Default: every platform this server knows.'),
+    }),
+    { readOnly: true },
+    async (a) => ({
+      rules_version: RULES_VERSION,
+      platforms: (a.platforms ?? Object.keys(RULES).filter((p) => p !== 'mock')).map((p) => {
+        if (!RULES[p])
+          throw new ToolError(
+            'platform_unsupported',
+            `Unknown platform "${p}".`,
+            `Use one of: ${Object.keys(RULES).join(', ')}.`,
+          );
+        return { ...compactRules(p), ...platformAccess(deps.cfg, p) };
+      }),
+    }),
   );
 
   // ---------------- posting ----------------
