@@ -14,6 +14,7 @@ against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VE
 | [rules.md](rules.md)                   | Platform rules engine and validation                         |
 | [media.md](media.md)                   | Import (URL/Drive/base64), SSRF guard, renditions, storage   |
 | [video.md](video.md)                   | Video conversion, sandbox, rendition jobs, video uploads     |
+| [studio.md](studio.md)                 | make_video, render_graphic, Drive folder import, music rules |
 | [metrics-delete.md](metrics-delete.md) | Metrics windows, deleting posts, token-expiry warnings       |
 | [backups.md](backups.md)               | Encrypted backups, media sync, restore drill, secret scrub   |
 | [verify-2026-12.md](verify-2026-12.md) | VERIFY facts checked against live docs: corrections, sources |

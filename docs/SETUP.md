@@ -87,3 +87,12 @@ Delete the local private key file after saving it as a secret.
 ## 7. Connect Claude
 
 See [CONNECT-TO-CLAUDE.md](CONNECT-TO-CLAUDE.md).
+
+## 8. Studio (videos and graphics)
+
+Kuch install nahi karna: ffmpeg, fonts (Inter, DejaVu, Urdu ke liye bhi) aur Chromium image
+mein shamil hain. Har brand ka logo aur licensed music Claude se upload karwayein
+([ACTIONS-FOR-HANZALA.md](ACTIONS-FOR-HANZALA.md) §3).
+/ Nothing to install: ffmpeg, fonts (Inter, DejaVu, including Urdu) and Chromium are in the
+image. Have Claude upload each brand's logo and licensed music (ACTIONS-FOR-HANZALA.md §3).
+Optional tuning in `.env`: `VIDEO_*` (worker) and `GRAPHICS_*` (app); see `.env.example`.
