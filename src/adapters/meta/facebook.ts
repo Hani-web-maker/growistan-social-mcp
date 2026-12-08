@@ -3,6 +3,8 @@ import {
   elapsedSince,
   sameText,
   type AdapterCapabilities,
+  type MetricsSnapshot,
+  type PublishedRef,
   type HealthResult,
   type PlatformAdapter,
   type PublishAccount,
@@ -11,6 +13,7 @@ import {
   type ReconcileResult,
 } from '../types.js';
 import { graphError, type Graph } from './graph.js';
+import { normalise, parseInsights, summaryCount } from './insights.js';
 
 /**
  * Facebook Pages: text, link, single photo and multi-photo posts, Page videos and Reels, plus a
@@ -411,8 +414,79 @@ export class FacebookAdapter implements PlatformAdapter {
     return { state: 'not_published' };
   }
 
+  /** Idempotent: a post that is already gone counts as deleted. */
+  // VERIFY: DELETE /{post-id} (and /{video-id}) with the Page token removes the post; a missing object answers code 100 subcode 33 (developers.facebook.com/docs/pages-api/posts).
   async delete(account: PublishAccount, remoteId: string): Promise<void> {
-    await this.g.delete(`/${remoteId}`, account.token, 'Facebook delete');
+    try {
+      await this.g.delete(`/${remoteId}`, account.token, 'Facebook delete');
+    } catch (err) {
+      if (
+        err instanceof AdapterError &&
+        err.code === 'meta_100' &&
+        /does not exist|33/.test(err.message)
+      )
+        return;
+      throw err;
+    }
+  }
+
+  /**
+   * Post insights. Since the 2025 metric deprecations, views/reach are post_media_view and
+   * post_total_media_view_unique (post_impressions* are deprecated). Videos use video_insights;
+   * Reels report blue_reels_play_count.
+   */
+  // VERIFY: Page post metrics post_media_view / post_total_media_view_unique / post_clicks replace post_impressions*; video_insights total_video_views and Reels blue_reels_play_count / post_impressions_unique (developers.facebook.com/docs/graph-api/reference/insights).
+  async getMetrics(account: PublishAccount, ref: PublishedRef): Promise<MetricsSnapshot> {
+    if (ref.kind === 'video') {
+      const metric =
+        ref.format === 'reel'
+          ? 'blue_reels_play_count,post_impressions_unique,post_video_likes_by_reaction_type,post_video_social_actions'
+          : 'total_video_views,total_video_impressions_unique,total_video_reactions_by_type_total';
+      const r = await this.g.get(
+        `/${ref.remoteId}/video_insights`,
+        account.token,
+        { metric },
+        'Facebook video insights',
+      );
+      return normalise(parseInsights(r), {
+        views: ['blue_reels_play_count', 'total_video_views'],
+        reach: ['post_impressions_unique', 'total_video_impressions_unique'],
+        reactions: ['post_video_likes_by_reaction_type', 'total_video_reactions_by_type_total'],
+        shares: ['post_video_social_actions'],
+      });
+    }
+    const [ins, fields] = await Promise.all([
+      this.g.get(
+        `/${ref.remoteId}/insights`,
+        account.token,
+        { metric: 'post_media_view,post_total_media_view_unique,post_clicks' },
+        'Facebook post insights',
+      ),
+      this.g.get(
+        `/${ref.remoteId}`,
+        account.token,
+        {
+          fields:
+            'shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0)',
+        },
+        'Facebook post counts',
+      ),
+    ]);
+    const raw = parseInsights(ins);
+    const reactions = summaryCount(fields, 'reactions');
+    const comments = summaryCount(fields, 'comments');
+    const shares = summaryCount(fields, 'shares');
+    if (reactions !== undefined) raw.reactions = reactions;
+    if (comments !== undefined) raw.comments = comments;
+    if (shares !== undefined) raw.shares = shares;
+    return normalise(raw, {
+      views: ['post_media_view'],
+      reach: ['post_total_media_view_unique'],
+      clicks: ['post_clicks'],
+      reactions: ['reactions'],
+      comments: ['comments'],
+      shares: ['shares'],
+    });
   }
 
   async checkHealth(account: PublishAccount): Promise<HealthResult> {

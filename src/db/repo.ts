@@ -36,6 +36,7 @@ export interface AccountRow {
   token_ciphertext: string | null;
   token_expires_at: Date | null;
   refresh_ciphertext: string | null;
+  expiry_warned_at: Date | null;
   refresh_expires_at: Date | null;
   scopes: string[];
   meta: Record<string, unknown>;

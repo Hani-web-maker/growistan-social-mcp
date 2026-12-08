@@ -39,6 +39,7 @@ async function checkOne(deps: Deps, alert: Alerter, accountId: string, now: Date
     );
     return;
   }
+  await warnExpiry(deps, alert, a, now);
   const adapter = deps.adapters.get(a.platform);
   if (!adapter?.checkHealth) return;
   try {
@@ -66,6 +67,38 @@ async function checkOne(deps: Deps, alert: Alerter, accountId: string, now: Date
   } catch (err) {
     deps.log.warn({ err, account: a.id }, 'health check failed (will retry tomorrow)');
   }
+}
+
+/** Warn this many days before a token that cannot refresh itself expires. */
+export const EXPIRY_WARNING_DAYS = 7;
+
+/**
+ * One alert per token, 7 days before it expires, for tokens we cannot refresh (LinkedIn member
+ * tokens; Meta tokens if they ever carry an expiry). A reconnect stores a new token and expiry,
+ * which re-arms the warning.
+ */
+async function warnExpiry(deps: Deps, alert: Alerter, a: AccountRow, now: Date): Promise<void> {
+  if (!a.token_expires_at || a.refresh_ciphertext) return;
+  const msLeft = a.token_expires_at.getTime() - now.getTime();
+  if (msLeft > EXPIRY_WARNING_DAYS * 86_400_000) return;
+  const armedSince = a.token_expires_at.getTime() - (EXPIRY_WARNING_DAYS + 1) * 86_400_000;
+  if (a.expiry_warned_at && a.expiry_warned_at.getTime() > armedSince) return;
+  const days = Math.max(0, Math.floor(msLeft / 86_400_000));
+  await deps.db.query('UPDATE accounts SET expiry_warned_at = $2 WHERE id = $1', [a.id, now]);
+  await audit(deps.db, {
+    brandId: a.brand_id,
+    actor: { id: 'system:health', type: 'system' },
+    action: 'account.expiry_warning',
+    target: a.id,
+    result: 'ok',
+    detail: { platform: a.platform, expires_at: a.token_expires_at.toISOString() },
+  });
+  await alert(
+    `${a.platform} connection expires in ${days} day${days === 1 ? '' : 's'}`,
+    `${a.display_name} (${a.platform}) stops publishing on ${a.token_expires_at.toISOString().slice(0, 10)}. ` +
+      `Ask Claude for get_connect_link (platform "${a.platform}") and have the account owner open it before then.`,
+    { account: a.id },
+  );
 }
 
 /** Expire old one-time links, flow states and OAuth rows. */

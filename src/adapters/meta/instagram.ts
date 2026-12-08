@@ -3,6 +3,8 @@ import {
   elapsedSince,
   sameText,
   type AdapterCapabilities,
+  type MetricsSnapshot,
+  type PublishedRef,
   type HealthResult,
   type PlatformAdapter,
   type PublishAccount,
@@ -11,6 +13,7 @@ import {
   type ReconcileResult,
 } from '../types.js';
 import type { Graph } from './graph.js';
+import { normalise, parseInsights } from './insights.js';
 
 /**
  * Instagram professional accounts via the Instagram API with Facebook Login.
@@ -314,6 +317,41 @@ export class InstagramAdapter implements PlatformAdapter {
       reason:
         'Instagram marks the container as published, but the post was not found in recent media.',
     };
+  }
+
+  /** Idempotent: media that is already gone counts as deleted. */
+  // VERIFY: Instagram media can be deleted with DELETE /{ig-media-id} (announced 2025-12-03: developers.facebook.com/blog/post/2025/12/03/instragram-api-updates/); exact error for missing media unconfirmed.
+  async delete(account: PublishAccount, remoteId: string): Promise<void> {
+    try {
+      await this.g.delete(`/${remoteId}`, account.token, 'Instagram delete');
+    } catch (err) {
+      if (
+        err instanceof AdapterError &&
+        err.code === 'meta_100' &&
+        /does not exist|33/.test(err.message)
+      )
+        return;
+      throw err;
+    }
+  }
+
+  /** Media insights: `views` replaced impressions/plays in 2025. */
+  // VERIFY: IG media insights metrics views, reach, likes, comments, shares, saved, total_interactions work for feed posts, carousels and reels (developers.facebook.com/docs/instagram-platform/reference/instagram-media/insights).
+  async getMetrics(account: PublishAccount, ref: PublishedRef): Promise<MetricsSnapshot> {
+    const r = await this.g.get(
+      `/${ref.remoteId}/insights`,
+      account.token,
+      { metric: 'views,reach,likes,comments,shares,saved,total_interactions' },
+      'Instagram insights',
+    );
+    return normalise(parseInsights(r), {
+      views: ['views'],
+      reach: ['reach'],
+      reactions: ['likes'],
+      comments: ['comments'],
+      shares: ['shares'],
+      saves: ['saved'],
+    });
   }
 
   async checkHealth(account: PublishAccount): Promise<HealthResult> {
