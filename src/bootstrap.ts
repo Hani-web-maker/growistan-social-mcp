@@ -2,7 +2,6 @@ import { Redis } from 'ioredis';
 import { buildRegistry } from './adapters/registry.js';
 import { loadConfig, type Config } from './config.js';
 import type { Deps } from './context.js';
-import { migrate } from './db/migrate.js';
 import { createPool } from './db/pool.js';
 import { Encryptor } from './lib/crypto.js';
 import { createLogger } from './lib/logger.js';
@@ -17,9 +16,8 @@ export interface Runtime {
 
 export async function bootstrap(cfg: Config = loadConfig()): Promise<Runtime> {
   const log = createLogger(cfg.LOG_LEVEL);
+  // Runtime roles (gsm_app / gsm_worker) cannot migrate; `migrate-cli` runs first as the owner.
   const db = createPool(cfg.DATABASE_URL);
-  const applied = await migrate(db);
-  if (applied.length) log.info({ applied }, 'migrations applied');
 
   let storage: Storage;
   if (cfg.S3_ENDPOINT) storage = new S3Storage(cfg);

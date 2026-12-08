@@ -1,10 +1,11 @@
-import pg from 'pg';
+import type pg from 'pg';
+import { TenantPool } from './scope.js';
 
 export type Db = pg.Pool;
 export type DbClient = pg.PoolClient | pg.Pool;
 
 export function createPool(databaseUrl: string): Db {
-  const pool = new pg.Pool({
+  const pool = new TenantPool({
     connectionString: databaseUrl,
     max: 10,
     idleTimeoutMillis: 30_000,
