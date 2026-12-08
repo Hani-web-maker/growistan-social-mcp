@@ -114,7 +114,9 @@ export class InstagramAdapter implements PlatformAdapter {
   private async createContainer(req: PublishRequest): Promise<string> {
     const { account, content, media } = req;
     if (media.length === 1 && media[0]!.kind === 'video') {
-      // VERIFY: Reels containers take media_type=REELS, upload_type=resumable, share_to_feed and cover_url, then the bytes go to rupload.facebook.com/ig-api-upload/{ver}/{container} with offset and file_size headers (developers.facebook.com/docs/instagram-platform/content-publishing/#resumable-upload-protocol).
+      // Verified 2026-12-08 (ig-user/media): media_type=REELS, upload_type=resumable, share_to_feed,
+      // cover_url, thumb_offset; the response uri is rupload.facebook.com/ig-api-upload/{ver}/{id},
+      // which takes the bytes with Authorization: OAuth, offset and file_size headers.
       const params: Record<string, string> = {
         media_type: 'REELS',
         upload_type: 'resumable',
@@ -133,7 +135,7 @@ export class InstagramAdapter implements PlatformAdapter {
     }
     if (media.length === 1) {
       const params: Record<string, string> = { image_url: media[0]!.url, caption: content.caption };
-      // VERIFY: image containers accept an alt_text parameter (added 2025).
+      // Verified 2026-12-08: alt_text on image containers since 2025-03-24; not for reels/stories (ig-user/media).
       if (content.alt_text) params.alt_text = content.alt_text;
       const r = await this.g.post(
         `/${account.remoteId}/media`,
@@ -221,7 +223,8 @@ export class InstagramAdapter implements PlatformAdapter {
     );
   }
 
-  // VERIFY: the publishing cap is 50 posts / 24 h (some docs say 100); we enforce 50 and also read content_publishing_limit.
+  // Resolved 2026-12-08: the content_publishing_limit reference says quota_total is "currently 50";
+  // the publishing guide says both 100 and 50. We enforce 50 and read quota_total live.
   private async checkQuota(account: PublishAccount): Promise<void> {
     try {
       const r = await this.g.get(
@@ -320,7 +323,9 @@ export class InstagramAdapter implements PlatformAdapter {
   }
 
   /** Idempotent: media that is already gone counts as deleted. */
-  // VERIFY: Instagram media can be deleted with DELETE /{ig-media-id} (announced 2025-12-03: developers.facebook.com/blog/post/2025/12/03/instragram-api-updates/); exact error for missing media unconfirmed.
+  // Verified 2026-12-08 (ig-media reference, Deleting): DELETE /{ig-media-id} → {success, deleted_id}
+  // with instagram_basic + instagram_manage_contents, Facebook Login only; non-ad posts, stories,
+  // reels and whole carousels (not single carousel children).
   async delete(account: PublishAccount, remoteId: string): Promise<void> {
     try {
       await this.g.delete(`/${remoteId}`, account.token, 'Instagram delete');
@@ -336,7 +341,9 @@ export class InstagramAdapter implements PlatformAdapter {
   }
 
   /** Media insights: `views` replaced impressions/plays in 2025. */
-  // VERIFY: IG media insights metrics views, reach, likes, comments, shares, saved, total_interactions work for feed posts, carousels and reels (developers.facebook.com/docs/instagram-platform/reference/instagram-media/insights).
+  // Verified 2026-12-08 (instagram-platform/reference/instagram-media/insights): views, reach,
+  // likes, comments, saved, shares and total_interactions are valid for FEED and REELS;
+  // impressions is deprecated for media created after 2024-07-02.
   async getMetrics(account: PublishAccount, ref: PublishedRef): Promise<MetricsSnapshot> {
     const r = await this.g.get(
       `/${ref.remoteId}/insights`,

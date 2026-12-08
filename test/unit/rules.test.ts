@@ -89,7 +89,10 @@ describe('validateForPlatform', () => {
     ).toEqual(['image_too_small']);
   });
   it('enforces carousel maximums and checks video length', () => {
-    const many = Array.from({ length: 11 }, (_, i) => img({ id: `m${i}` }));
+    // Instagram carousels take up to 20 items (content-publishing guide, checked 2026-12-08).
+    const twenty = Array.from({ length: 20 }, (_, i) => img({ id: `m${i}` }));
+    expect(codes(validateForPlatform('instagram', { caption: 'x' }, twenty))).toEqual([]);
+    const many = Array.from({ length: 21 }, (_, i) => img({ id: `m${i}` }));
     expect(codes(validateForPlatform('instagram', { caption: 'x' }, many))).toEqual([
       'too_many_media',
     ]);

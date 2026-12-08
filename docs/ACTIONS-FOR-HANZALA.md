@@ -89,7 +89,7 @@ https://developers.facebook.com/docs/permissions
       `pages_show_list`, `pages_read_engagement`, `pages_manage_posts`,
       `pages_manage_engagement`, `pages_read_user_content`, `read_insights`,
       `business_management`, `instagram_basic`, `instagram_content_publish`,
-      `instagram_manage_comments`, `instagram_manage_insights`.
+      `instagram_manage_comments`, `instagram_manage_insights`, `instagram_manage_contents` (deleting posts).
 - [ ] For **each** permission write the use-case text (copy from
       `docs/setup/APP-REVIEW-TEXT.md` §Meta) and attach a **screencast**
       (record once, reuse): Claude → "connect Facebook" link → Meta login →

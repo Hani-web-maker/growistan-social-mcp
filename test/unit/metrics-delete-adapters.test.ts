@@ -44,14 +44,14 @@ describe('Facebook metrics and delete', () => {
       [
         'GET /P_1/insights',
         (c) => {
+          // post_clicks is deprecated (invalid metric since 2026-06-15): never requested.
           expect(c.url.searchParams.get('metric')).toBe(
-            'post_media_view,post_total_media_view_unique,post_clicks',
+            'post_media_view,post_total_media_view_unique',
           );
           return {
             data: [
               { name: 'post_media_view', values: [{ value: 300 }] },
               { name: 'post_total_media_view_unique', values: [{ value: 210 }] },
-              { name: 'post_clicks', values: [{ value: 12 }] },
             ],
           };
         },
@@ -69,10 +69,10 @@ describe('Facebook metrics and delete', () => {
       remoteId: 'P_1',
       kind: 'image',
     });
+    expect(m.clicks).toBeUndefined();
     expect(m).toMatchObject({
       views: 300,
       reach: 210,
-      clicks: 12,
       reactions: 25,
       comments: 4,
       shares: 3,

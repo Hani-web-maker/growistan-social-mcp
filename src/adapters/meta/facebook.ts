@@ -78,7 +78,7 @@ export class FacebookAdapter implements PlatformAdapter {
         );
         postId = String(r.id ?? '');
       } else if (media.length === 1) {
-        const form = await photoForm(media[0]!, content.caption, true);
+        const form = await photoForm(media[0]!, content.caption, true, content.alt_text);
         await req.saveCheckpoint({ publish_call_at: new Date().toISOString() });
         const r = await this.g.post(
           `/${account.remoteId}/photos`,
@@ -91,7 +91,7 @@ export class FacebookAdapter implements PlatformAdapter {
         // Upload each photo unpublished (resumable via checkpoint), then one feed post.
         const uploaded = Array.isArray(cp.photo_ids) ? [...(cp.photo_ids as string[])] : [];
         for (let i = uploaded.length; i < media.length; i += 1) {
-          const form = await photoForm(media[i]!, '', false);
+          const form = await photoForm(media[i]!, '', false, content.alt_text);
           const r = await this.g.post(
             `/${account.remoteId}/photos`,
             account.token,
@@ -129,7 +129,11 @@ export class FacebookAdapter implements PlatformAdapter {
    * Page video, chunked: start → transfer (one chunk per call, offsets checkpointed so a retry
    * resumes where it stopped) → finish (the irreversible call) → processing checks via defer.
    */
-  // VERIFY: Page video chunked upload is upload_phase start/transfer/finish on graph-video.facebook.com with upload_session_id, start_offset/end_offset and video_file_chunk (developers.facebook.com/docs/video-api/guides/publishing).
+  // Verified 2026-12-08: upload_phase start/transfer/finish, upload_session_id, start_offset,
+  // video_file_chunk, file_url and thumb are parameters of POST /{page-id}/videos
+  // (developers.facebook.com/docs/graph-api/reference/page/videos/). The Video API guide now
+  // shows the Resumable Upload API instead, but that needs a User token; this flow works with
+  // the Page token we hold.
   private async publishVideo(req: PublishRequest): Promise<PublishResult> {
     const { account, content } = req;
     const v = req.media[0]!;
@@ -196,11 +200,23 @@ export class FacebookAdapter implements PlatformAdapter {
         published: 'true',
       };
       if (content.title) params.title = content.title;
+      // The cover frame goes up as `thumb` (raw image data) on the finish call.
+      let body: Record<string, string> | FormData = params;
+      if (v.loadCover) {
+        const form = new FormData();
+        for (const [k, val] of Object.entries(params)) form.set(k, val);
+        form.set(
+          'thumb',
+          new Blob([new Uint8Array(await v.loadCover())], { type: 'image/jpeg' }),
+          'cover.jpg',
+        );
+        body = form;
+      }
       await this.finishOnce(req, String(req.checkpoint.video_id ?? ''), () =>
         this.g.postVideo(
           `/${account.remoteId}/videos`,
           account.token,
-          params,
+          body,
           'Facebook video upload (finish)',
         ),
       );
@@ -215,7 +231,9 @@ export class FacebookAdapter implements PlatformAdapter {
    * Reel: start (gets a video id) → one upload to rupload (resent from 0 on retry, same video
    * id) → finish with video_state=PUBLISHED (irreversible) → processing checks via defer.
    */
-  // VERIFY: Reels publishing is /{page}/video_reels upload_phase start → rupload.facebook.com/video-upload/{ver}/{video_id} (offset, file_size headers) → finish with video_state=PUBLISHED; 30 API-published reels per Page per 24 h (developers.facebook.com/docs/video-api/guides/reels-publishing).
+  // Verified 2026-12-08 (video-api/guides/reels-publishing): /{page}/video_reels upload_phase
+  // start → POST rupload.facebook.com/video-upload/{ver}/{video_id} with offset and file_size
+  // headers → finish with video_state=PUBLISHED; 30 API-published reels per Page per 24 h.
   private async publishReel(req: PublishRequest): Promise<PublishResult> {
     const { account, content } = req;
     const v = req.media[0]!;
@@ -314,7 +332,8 @@ export class FacebookAdapter implements PlatformAdapter {
   }
 
   /** One processing check: returns when live, throws defer while processing, invalid on error. */
-  // VERIFY: a video's status field has video_status (ready/processing/error), processing_phase and publishing_phase.status (not_started/in_progress/complete) (developers.facebook.com/docs/graph-api/reference/video/).
+  // Verified 2026-12-08 (reels-publishing, "Get the Upload Status"): status has video_status,
+  // uploading_phase (with bytes_transfered), processing_phase {status, error} and publishing_phase.
   private async checkProcessed(req: PublishRequest, videoId: string): Promise<void> {
     const st = await this.videoState(req, videoId);
     if (st.failed) {
@@ -415,7 +434,9 @@ export class FacebookAdapter implements PlatformAdapter {
   }
 
   /** Idempotent: a post that is already gone counts as deleted. */
-  // VERIFY: DELETE /{post-id} (and /{video-id}) with the Page token removes the post; a missing object answers code 100 subcode 33 (developers.facebook.com/docs/pages-api/posts).
+  // Verified 2026-12-08 (pages-api/posts, "Delete a Post"): DELETE /{page_post_id} → {success:true}.
+  // The "does not exist" answer for an already-deleted object is Graph's generic code 100
+  // (not documented per endpoint), which we treat as deleted so a retried delete is idempotent.
   async delete(account: PublishAccount, remoteId: string): Promise<void> {
     try {
       await this.g.delete(`/${remoteId}`, account.token, 'Facebook delete');
@@ -435,7 +456,11 @@ export class FacebookAdapter implements PlatformAdapter {
    * post_total_media_view_unique (post_impressions* are deprecated). Videos use video_insights;
    * Reels report blue_reels_play_count.
    */
-  // VERIFY: Page post metrics post_media_view / post_total_media_view_unique / post_clicks replace post_impressions*; video_insights total_video_views and Reels blue_reels_play_count / post_impressions_unique (developers.facebook.com/docs/graph-api/reference/insights).
+  // Verified 2026-12-08 (developers.facebook.com/docs/graph-api/reference/insights/): post_media_view
+  // and post_total_media_view_unique are current; post_impressions* and post_clicks* are deprecated
+  // for all versions since 2026-06-15 (an invalid-metric error), so clicks are not collected for
+  // Facebook. Video and Reels metrics: developers.facebook.com/docs/graph-api/reference/video/video_insights/
+  // (post_video_social_actions = comments + shares together, kept raw only).
   async getMetrics(account: PublishAccount, ref: PublishedRef): Promise<MetricsSnapshot> {
     if (ref.kind === 'video') {
       const metric =
@@ -452,14 +477,13 @@ export class FacebookAdapter implements PlatformAdapter {
         views: ['blue_reels_play_count', 'total_video_views'],
         reach: ['post_impressions_unique', 'total_video_impressions_unique'],
         reactions: ['post_video_likes_by_reaction_type', 'total_video_reactions_by_type_total'],
-        shares: ['post_video_social_actions'],
       });
     }
     const [ins, fields] = await Promise.all([
       this.g.get(
         `/${ref.remoteId}/insights`,
         account.token,
-        { metric: 'post_media_view,post_total_media_view_unique,post_clicks' },
+        { metric: 'post_media_view,post_total_media_view_unique' },
         'Facebook post insights',
       ),
       this.g.get(
@@ -482,7 +506,6 @@ export class FacebookAdapter implements PlatformAdapter {
     return normalise(raw, {
       views: ['post_media_view'],
       reach: ['post_total_media_view_unique'],
-      clicks: ['post_clicks'],
       reactions: ['reactions'],
       comments: ['comments'],
       shares: ['shares'],
@@ -506,17 +529,20 @@ export class FacebookAdapter implements PlatformAdapter {
   }
 }
 
-// VERIFY: the Pages photo endpoint has no documented alt-text field, so alt_text is not sent to Facebook.
+/** Verified 2026-12-08: POST /{page-id}/photos takes `alt_text_custom` ("Accessible alternative
+ *  description for an image", developers.facebook.com/docs/graph-api/reference/page/photos/). */
 async function photoForm(
   m: PublishRequest['media'][number],
   caption: string,
   published: boolean,
+  altText?: string,
 ): Promise<FormData> {
   const form = new FormData();
   const bytes = await m.load();
   form.set('source', new Blob([new Uint8Array(bytes)], { type: m.mime }), 'photo.jpg');
   if (caption) form.set('caption', caption);
   form.set('published', published ? 'true' : 'false');
+  if (altText) form.set('alt_text_custom', altText);
   return form;
 }
 

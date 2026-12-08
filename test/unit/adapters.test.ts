@@ -146,9 +146,11 @@ describe('FacebookAdapter', () => {
       ['POST /R1_11/comments', () => err(200, 403, 'no permission')],
     ]);
     const out = await new FacebookAdapter(new Graph('v26.0', f.fetchFn)).publish(
-      req({ content: { caption: 'x', first_comment: 'y' } }),
+      req({ content: { caption: 'x', first_comment: 'y', alt_text: 'Crane on site' } }),
     );
     expect(out.warnings?.[0]).toMatch(/first comment failed/);
+    // Alt text goes to Facebook as alt_text_custom (page/photos reference).
+    expect(f.calls[0]!.body).toMatchObject({ caption: 'x', alt_text_custom: 'Crane on site' });
   });
 
   it('refuses an empty post and a missing post id', async () => {
@@ -383,7 +385,9 @@ describe('LinkedInAdapter', () => {
     expect(toLittleText('#first and #second.')).toBe(
       '{hashtag|\\#|first} and {hashtag|\\#|second}.',
     );
-    expect(toLittleText('price#1 @you')).toBe('price#1 \\@you');
+    // '#' is reserved even outside a hashtag (little-text grammar), so C# and #1 are escaped.
+    expect(toLittleText('price#1 @you')).toBe('price\\#1 \\@you');
+    expect(toLittleText('We use C# and #1')).toBe('We use C\\# and \\#1');
   });
 
   it('publishes multi-image and article posts, and adds a first comment', async () => {

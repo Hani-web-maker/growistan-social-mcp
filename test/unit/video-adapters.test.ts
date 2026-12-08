@@ -150,7 +150,10 @@ describe('Facebook Page video (chunked)', () => {
     state.status = 'ready';
     const out = await fb.publish(r);
     expect(out).toMatchObject({ remoteId: 'VID', url: 'https://www.facebook.com/R1/videos/VID' });
-    expect(f.calls.filter((c) => c.body.upload_phase === 'finish')).toHaveLength(1);
+    const fin = f.calls.filter((c) => c.body.upload_phase === 'finish');
+    expect(fin).toHaveLength(1);
+    // The cover frame rides on the finish call as `thumb` (page/videos reference).
+    expect(fin[0]!.body.thumb).toBe('<file:4>');
   });
 
   it('fails clearly when Facebook cannot process the video, and times out stuck processing', async () => {

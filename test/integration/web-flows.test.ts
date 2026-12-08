@@ -284,11 +284,13 @@ describe('connect flows', () => {
 
     handler = (url, init) => {
       if (url.pathname.endsWith('/oauth/access_token')) {
-        const body = String(init?.body);
-        expect(url.searchParams.get('client_secret')).toBeNull(); // secret only in the body
-        return json({
-          access_token: body.includes('fb_exchange_token') ? 'long-user' : 'short-user',
-        });
+        // The documented GET form (manual-flow / get-long-lived guides).
+        expect(init?.method).toBe('GET');
+        expect(url.searchParams.get('client_secret')).toBe(deps.cfg.META_APP_SECRET);
+        const exchange = url.searchParams.get('grant_type') === 'fb_exchange_token';
+        if (exchange) expect(url.searchParams.get('fb_exchange_token')).toBe('short-user');
+        else expect(url.searchParams.get('code')).toBe('c1');
+        return json({ access_token: exchange ? 'long-user' : 'short-user' });
       }
       if (url.pathname.endsWith('/me/accounts')) {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer long-user');

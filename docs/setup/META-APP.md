@@ -55,6 +55,7 @@ App Dashboard → **Use cases** → _Customize_ on each one → add these permis
 | `instagram_content_publish` | publish images, carousels, Reels       |
 | `instagram_manage_comments` | first comment, replies, hide (Phase 3) |
 | `instagram_manage_insights` | IG insights (Phase 3)                  |
+| `instagram_manage_contents` | delete_published_post on Instagram     |
 
 ## 3. Facebook Login for Business → settings
 

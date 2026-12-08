@@ -33,8 +33,11 @@ interface UploadInstruction {
 }
 
 const API = 'https://api.linkedin.com/rest';
-// VERIFY: the little-text reserved set; '#' outside a hashtag template is left as is.
-const RESERVED = /[\\|{}@[\]()<>*_~]/g;
+// Verified 2026-12-08: the little-text grammar's Text rule lists the reserved set
+// | { } @ [ ] ( ) < > # \ * _ ~ and "all reserved characters need to be escaped with a backslash,
+// even if those characters are not used in one of the supported elements" (little-text-format).
+// A '#' that is not a hashtag (C#, #1) is therefore escaped too.
+const RESERVED = /[\\|{}@[\]()<>#*_~]/g;
 
 /**
  * Posts API "little text": escape reserved characters, keep hashtags clickable.
@@ -44,12 +47,13 @@ const RESERVED = /[\\|{}@[\]()<>*_~]/g;
 export function toLittleText(text: string): string {
   const esc = (t: string) => t.replace(RESERVED, (c) => `\\${c}`);
   const out: string[] = [];
-  const re = /(^|\s)#([\p{L}\p{N}_]+)/gu;
+  // A hashtag needs at least one letter: "#1" is a number, not a tag.
+  const re = /(^|\s)#((?=[\p{N}_]*\p{L})[\p{L}\p{N}_]+)/gu;
   let last = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
     const start = m.index + m[1]!.length;
     out.push(esc(text.slice(last, start)));
-    // VERIFY: reserved characters inside a hashtag template are escaped like plain text.
+    // The template's value is grammar `Text`, so it is escaped like any other text.
     out.push(`{hashtag|\\#|${esc(m[2]!)}}`);
     last = start + 1 + m[2]!.length;
   }
@@ -144,7 +148,10 @@ export class LinkedInAdapter implements PlatformAdapter {
    * keeping its ETag (checkpointed per part, so a retry resumes at the next part) →
    * finalizeUpload with the ETags in order → status checks via defer until AVAILABLE.
    */
-  // VERIFY: Videos API initializeUpload returns uploadInstructions {uploadUrl, firstByte, lastByte} + uploadToken; finalizeUpload takes uploadedPartIds (ETags) in order; status AVAILABLE when ready (learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api).
+  // Verified 2026-12-08 (videos-api): initializeUpload returns uploadInstructions {uploadUrl,
+  // firstByte, lastByte}, uploadToken and thumbnailUploadUrl; parts are 4 MB; finalizeUpload takes
+  // uploadedPartIds (ETags) in upload-instruction order; status WAITING_UPLOAD | PROCESSING |
+  // AVAILABLE | PROCESSING_FAILED (+ processingFailureReason).
   private async uploadVideo(req: PublishRequest): Promise<string> {
     const { account } = req;
     const v = req.media[0]!;
@@ -406,7 +413,9 @@ export class LinkedInAdapter implements PlatformAdapter {
    * Self-serve apps cannot list a member's posts (r_member_social is restricted), so after a
    * crash in the publish call we cannot prove either way: a human checks (needs_review).
    */
-  // VERIFY: self-serve apps cannot read member posts (r_member_social restricted), so reconcile after a crash returns unknown.
+  // Verified 2026-12-08 (shared/authentication/getting-access): the open self-serve permissions
+  // are profile, email and w_member_social (write-only), so a member's posts cannot be read back
+  // and reconcile after a crash returns unknown.
   async reconcile(req: PublishRequest): Promise<ReconcileResult> {
     if (typeof req.checkpoint.post_urn === 'string')
       return { state: 'published', result: await this.finish(req, req.checkpoint.post_urn) };

@@ -45,6 +45,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
+      - name: docs/VERIFY.md matches the code
+        run: pnpm verify:report && git diff --exit-code docs/VERIFY.md
       - name: Shell scripts (shellcheck)
         run: shellcheck -x -P SCRIPTDIR -s bash deploy/*.sh deploy/backup/*.sh
       - name: Unit + integration tests with coverage gates
