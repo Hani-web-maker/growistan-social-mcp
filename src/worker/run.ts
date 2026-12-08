@@ -5,13 +5,14 @@ import { collectDueMetrics } from '../services/metrics.js';
 import { checkAccounts, cleanup } from './maintenance.js';
 import { Publisher } from './publisher.js';
 import { RenditionWorker } from './renditions.js';
+import { StudioWorker } from './studio.js';
 
 export const DUE_CHANNEL = 'gsm_due';
 
 /**
  * The worker loop: wake on pg NOTIFY (something became due now) or every WORKER_POLL_MS.
  * Runs as its own process (`node dist/worker-main.js`), independent of Claude and the web server.
- * Video conversions run in a second loop beside it, so a long conversion never delays a publish.
+ * Video conversions and studio jobs run in their own loops beside it, so a long conversion never delays a publish.
  */
 export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal): Promise<void> {
   const publisher = new Publisher(deps, alert);
@@ -23,7 +24,8 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
   signal.addEventListener('abort', () => wake?.(), { once: true });
   let lastHourly = 0;
   deps.log.info({ worker: publisher.workerId }, 'worker started');
-  const video = videoLoop(deps, signal);
+  const video = jobLoop(deps, signal, new RenditionWorker(deps), 'video');
+  const studio = jobLoop(deps, signal, new StudioWorker(deps), 'studio');
   try {
     while (!signal.aborted) {
       try {
@@ -53,19 +55,27 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
   } finally {
     await listener.query(`UNLISTEN ${DUE_CHANNEL}`).catch(() => undefined);
     listener.release();
-    await video;
+    await Promise.all([video, studio]);
     deps.log.info('worker stopped');
   }
 }
 
-async function videoLoop(deps: Deps, signal: AbortSignal): Promise<void> {
-  const worker = new RenditionWorker(deps);
+/**
+ * A background job loop (video renditions; studio jobs). Each has its own loop so a long
+ * render never delays a platform conversion, and neither delays publishing.
+ */
+async function jobLoop(
+  deps: Deps,
+  signal: AbortSignal,
+  worker: { tick(): Promise<number> },
+  name: string,
+): Promise<void> {
   while (!signal.aborted) {
     let n = 0;
     try {
       n = await worker.tick();
     } catch (err) {
-      deps.log.error({ err }, 'video tick failed');
+      deps.log.error({ err }, `${name} tick failed`);
     }
     if (n > 0 || signal.aborted) continue;
     await sleep(deps.cfg.WORKER_POLL_MS, undefined, { signal }).catch(() => undefined);

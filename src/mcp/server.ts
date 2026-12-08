@@ -35,6 +35,17 @@ import {
 } from '../services/brands.js';
 import { importMedia, listMedia, MediaSourceSchema, prepareMedia } from '../services/media.js';
 import {
+  getStudioJob,
+  ImportDriveFolderInput,
+  importDriveFolder,
+  listBrandAssets,
+  MakeVideoInput,
+  makeVideo,
+  retireBrandAsset,
+  UploadBrandAssetInput,
+  uploadBrandAsset,
+} from '../services/studio.js';
+import {
   cancelPost,
   CreatePostInput,
   createPost,
@@ -221,12 +232,13 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
 
   tool(
     'list_media',
-    'Search the brand media library (newest first). Filters: tag, kind, unused (never used in a post). Paginate with cursor.',
+    'Search the brand media library. Filters: tag, kind, unused (never used in a post). order "least_used" puts never-used media first, then the least and longest-ago used: use it to pick photos so posts do not repeat. Each item shows times_used and last_used_at. Paginate with cursor.',
     z.object({
       brand: brandArg,
       tag: z.string().optional(),
       kind: z.enum(['image', 'video']).optional(),
       unused: z.boolean().optional(),
+      order: z.enum(['newest', 'least_used']).optional(),
       cursor: z.string().optional(),
       limit: z.number().int().min(1).max(50).optional(),
     }),
@@ -278,6 +290,60 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
         return { ...compactRules(p), ...platformAccess(deps.cfg, p) };
       }),
     }),
+  );
+
+  // ---------------- studio ----------------
+
+  tool(
+    'upload_brand_asset',
+    'Add a brand asset that is not post media. kind "music": background music for make_video; a licence is required (licence.note says where it comes from and why the brand may use it; add expires_on if it expires) and make_video refuses music without one. kind "logo": the brand logo (PNG with transparency is best), used as the video watermark and on title cards. source: {type:"url"|"base64"|"drive_file", ...} as in import_media.',
+    UploadBrandAssetInput.extend({ brand: brandArg, idempotency_key: idem }),
+    { idempotent: true },
+    (a) => uploadBrandAsset(deps, caller, a),
+  );
+
+  tool(
+    'list_brand_assets',
+    "The brand's music (with licences) and logos. Retired assets are hidden unless include_retired.",
+    z.object({
+      brand: brandArg,
+      kind: z.enum(['music', 'logo']).optional(),
+      include_retired: z.boolean().optional(),
+    }),
+    { readOnly: true },
+    (a) => listBrandAssets(deps, caller, a),
+  );
+
+  tool(
+    'retire_brand_asset',
+    'Stop using a brand asset (for example music whose licence ended). Videos already made keep their sound; new ones cannot use it.',
+    z.object({ brand: brandArg, asset_id: z.string().uuid() }),
+    { idempotent: true },
+    (a) => retireBrandAsset(deps, caller, a),
+  );
+
+  tool(
+    'make_video',
+    'Make a branded video from library photos and clips: Ken Burns moves on photos, transitions, burnt-in captions (any script, Urdu included), a title card and a closing card in brand colours, the logo as watermark, and licensed music that dips while clips have sound. preset 15s/30s/60s is the exact length; aspect 9:16 (Reels, TikTok, Shorts), 4:5, 1:1 or 16:9. Renders in the background: returns a job; get_studio_job shows when the video is in the library (as a media_id for create_post). The same request returns the same job and the same file. dry_run:true shows the timeline without rendering; draft:true renders a fast half-size preview.',
+    MakeVideoInput.extend({ brand: brandArg, idempotency_key: idem }),
+    {},
+    (a) => makeVideo(deps, caller, a),
+  );
+
+  tool(
+    'import_drive_folder',
+    'Import a whole Drive folder (and its subfolders) into the library in the background, up to max_files (default 500). Files already imported are skipped without downloading, identical files are stored once, and each file is tagged by its folder names, file-name words, kind (photo/video) and shape (portrait/landscape/square). Returns a job; get_studio_job shows progress and totals. For one or a few files use import_media.',
+    ImportDriveFolderInput.extend({ brand: brandArg, idempotency_key: idem }),
+    {},
+    (a) => importDriveFolder(deps, caller, a),
+  );
+
+  tool(
+    'get_studio_job',
+    'Status of a make_video or import_drive_folder job: queued, working (with progress), ready (with the video media or the import totals) or failed (with the reason and fix).',
+    z.object({ brand: brandArg, job_id: z.string().uuid() }),
+    { readOnly: true },
+    (a) => getStudioJob(deps, caller, a),
   );
 
   // ---------------- posting ----------------
