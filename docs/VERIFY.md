@@ -11,45 +11,133 @@ either a `// VERIFY:` comment at the line that depends on it, or a platform rule
 `// VERIFY:` comment or pass `true` as the third argument of `fact(...)`, and re-run the
 report. Tracked in the GitHub issue "Verify platform facts against live docs".
 
-## Code assumptions (12)
+## Code assumptions (21)
 
-| Where                                | What to confirm                                                                                                                |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `src/connect/platforms.ts:52`        | Facebook Login for Business takes config_id in place of scope for user-token configurations.                                   |
-| `src/connect/platforms.ts:64`        | /oauth/access_token accepts client_secret in a POST form body (keeps it out of URLs and logs).                                 |
-| `src/connect/platforms.ts:89`        | Page tokens derived from a long-lived user token do not expire (stored without expiry; daily health check catches revocation). |
-| `src/config.ts:82`                   | Graph API v26.0 is current and supports every call we make (developers.facebook.com/docs/graph-api/changelog).                 |
-| `src/config.ts:90`                   | LinkedIn-Version 202609 is active (versions retire after ~1 year; learn.microsoft.com/linkedin/marketing/versioning).          |
-| `src/rules/platforms.ts:18`          | every fact(...) below without `true` as third argument is unverified; each is listed in docs/VERIFY.md.                        |
-| `src/adapters/linkedin.ts:23`        | the little-text reserved set; '#' outside a hashtag template is left as is.                                                    |
-| `src/adapters/linkedin.ts:39`        | reserved characters inside a hashtag template are escaped like plain text.                                                     |
-| `src/adapters/linkedin.ts:216`       | self-serve apps cannot read member posts (r_member_social restricted), so reconcile after a crash returns unknown.             |
-| `src/adapters/meta/facebook.ts:177`  | the Pages photo endpoint has no documented alt-text field, so alt_text is not sent to Facebook.                                |
-| `src/adapters/meta/instagram.ts:84`  | image containers accept an alt_text parameter (added 2025).                                                                    |
-| `src/adapters/meta/instagram.ts:151` | the publishing cap is 50 posts / 24 h (some docs say 100); we enforce 50 and also read content_publishing_limit.               |
+| Where | What to confirm |
+|---|---|
+| `src/connect/platforms.ts:52` | Facebook Login for Business takes config_id in place of scope for user-token configurations. |
+| `src/connect/platforms.ts:64` | /oauth/access_token accepts client_secret in a POST form body (keeps it out of URLs and logs). |
+| `src/connect/platforms.ts:89` | Page tokens derived from a long-lived user token do not expire (stored without expiry; daily health check catches revocation). |
+| `src/config.ts:82` | Graph API v26.0 is current and supports every call we make (developers.facebook.com/docs/graph-api/changelog). |
+| `src/config.ts:90` | LinkedIn-Version 202609 is active (versions retire after ~1 year; learn.microsoft.com/linkedin/marketing/versioning). |
+| `src/rules/platforms.ts:18` | every fact(...) below without `true` as third argument is unverified; each is listed in docs/VERIFY.md. |
+| `src/adapters/linkedin.ts:36` | the little-text reserved set; '#' outside a hashtag template is left as is. |
+| `src/adapters/linkedin.ts:52` | reserved characters inside a hashtag template are escaped like plain text. |
+| `src/adapters/linkedin.ts:147` | Videos API initializeUpload returns uploadInstructions {uploadUrl, firstByte, lastByte} + uploadToken; finalizeUpload takes uploadedPartIds (ETags) in order; status AVAILABLE when ready (learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api). |
+| `src/adapters/linkedin.ts:409` | self-serve apps cannot read member posts (r_member_social restricted), so reconcile after a crash returns unknown. |
+| `src/adapters/meta/facebook.ts:132` | Page video chunked upload is upload_phase start/transfer/finish on graph-video.facebook.com with upload_session_id, start_offset/end_offset and video_file_chunk (developers.facebook.com/docs/video-api/guides/publishing). |
+| `src/adapters/meta/facebook.ts:218` | Reels publishing is /{page}/video_reels upload_phase start → rupload.facebook.com/video-upload/{ver}/{video_id} (offset, file_size headers) → finish with video_state=PUBLISHED; 30 API-published reels per Page per 24 h (developers.facebook.com/docs/video-api/guides/reels-publishing). |
+| `src/adapters/meta/facebook.ts:317` | a video's status field has video_status (ready/processing/error), processing_phase and publishing_phase.status (not_started/in_progress/complete) (developers.facebook.com/docs/graph-api/reference/video/). |
+| `src/adapters/meta/facebook.ts:418` | DELETE /{post-id} (and /{video-id}) with the Page token removes the post; a missing object answers code 100 subcode 33 (developers.facebook.com/docs/pages-api/posts). |
+| `src/adapters/meta/facebook.ts:438` | Page post metrics post_media_view / post_total_media_view_unique / post_clicks replace post_impressions*; video_insights total_video_views and Reels blue_reels_play_count / post_impressions_unique (developers.facebook.com/docs/graph-api/reference/insights). |
+| `src/adapters/meta/facebook.ts:509` | the Pages photo endpoint has no documented alt-text field, so alt_text is not sent to Facebook. |
+| `src/adapters/meta/instagram.ts:117` | Reels containers take media_type=REELS, upload_type=resumable, share_to_feed and cover_url, then the bytes go to rupload.facebook.com/ig-api-upload/{ver}/{container} with offset and file_size headers (developers.facebook.com/docs/instagram-platform/content-publishing/#resumable-upload-protocol). |
+| `src/adapters/meta/instagram.ts:136` | image containers accept an alt_text parameter (added 2025). |
+| `src/adapters/meta/instagram.ts:224` | the publishing cap is 50 posts / 24 h (some docs say 100); we enforce 50 and also read content_publishing_limit. |
+| `src/adapters/meta/instagram.ts:323` | Instagram media can be deleted with DELETE /{ig-media-id} (announced 2025-12-03: developers.facebook.com/blog/post/2025/12/03/instragram-api-updates/); exact error for missing media unconfirmed. |
+| `src/adapters/meta/instagram.ts:339` | IG media insights metrics views, reach, likes, comments, shares, saved, total_interactions work for feed posts, carousels and reels (developers.facebook.com/docs/instagram-platform/reference/instagram-media/insights). |
 
-## Platform rule values (21)
+## Platform rule values (100)
 
-| Platform  | Rule                   | Value                                                 | Source                                                                                                                 |
-| --------- | ---------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| facebook  | `caption_max`          | `63206`                                               | https://developers.facebook.com/docs/graph-api/reference/page/feed/                                                    |
-| facebook  | `first_comment`        | `true`                                                | https://developers.facebook.com/docs/graph-api/reference/object/comments/                                              |
-| facebook  | `image.accepted_mimes` | `["image/jpeg","image/png","image/gif","image/webp"]` | https://developers.facebook.com/docs/graph-api/reference/page/photos/                                                  |
-| facebook  | `image.max_bytes`      | `4194304`                                             | https://developers.facebook.com/docs/graph-api/reference/page/photos/                                                  |
-| facebook  | `image.max_width`      | `2048`                                                | https://developers.facebook.com/docs/graph-api/reference/page/photos/                                                  |
-| facebook  | `carousel.max`         | `10`                                                  | https://developers.facebook.com/docs/graph-api/reference/page/feed/                                                    |
-| instagram | `mentions_max`         | `20`                                                  | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media                    |
-| instagram | `first_comment`        | `true`                                                | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments                |
-| instagram | `image.max_bytes`      | `8388608`                                             | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media                    |
-| instagram | `image.min_width`      | `320`                                                 | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media                    |
-| instagram | `image.max_width`      | `1440`                                                | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media                    |
-| instagram | `carousel.max`         | `10`                                                  | https://developers.facebook.com/docs/instagram-platform/content-publishing/                                            |
-| instagram | `rate_limits.0.limit`  | `50`                                                  | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit |
-| instagram | `rate_limits.1.limit`  | `400`                                                 | https://developers.facebook.com/docs/instagram-platform/content-publishing/                                            |
-| linkedin  | `caption_max`          | `3000`                                                | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api                             |
-| linkedin  | `first_comment`        | `true`                                                | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/comments-api                          |
-| linkedin  | `image.accepted_mimes` | `["image/jpeg","image/png","image/gif"]`              | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api                            |
-| linkedin  | `image.max_bytes`      | `8388608`                                             | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api                            |
-| linkedin  | `image.max_width`      | `4096`                                                | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api                            |
-| linkedin  | `image.max_pixels`     | `36152320`                                            | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api                            |
-| linkedin  | `carousel.max`         | `20`                                                  | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api                   |
+| Platform | Rule | Value | Source |
+|---|---|---|---|
+| facebook | `caption_max` | `63206` | https://developers.facebook.com/docs/graph-api/reference/page/feed/ |
+| facebook | `first_comment` | `true` | https://developers.facebook.com/docs/graph-api/reference/object/comments/ |
+| facebook | `image.accepted_mimes` | `["image/jpeg","image/png","image/gif","image/webp"]` | https://developers.facebook.com/docs/graph-api/reference/page/photos/ |
+| facebook | `image.max_bytes` | `4194304` | https://developers.facebook.com/docs/graph-api/reference/page/photos/ |
+| facebook | `image.max_width` | `2048` | https://developers.facebook.com/docs/graph-api/reference/page/photos/ |
+| facebook | `carousel.max` | `10` | https://developers.facebook.com/docs/graph-api/reference/page/feed/ |
+| facebook | `carousel.video_items` | `false` | https://developers.facebook.com/docs/graph-api/reference/page/feed/ |
+| facebook | `video.formats.feed.containers` | `["mp4","mov"]` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.video_codecs` | `["h264","hevc"]` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.audio_codecs` | `["aac"]` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.min_duration_s` | `1` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.max_duration_s` | `14400` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.max_bytes` | `10737418240` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.min_fps` | `23` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.max_fps` | `60` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.min_ratio` | `0.5625` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.max_ratio` | `1.7777777777777777` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.max_long_side` | `1920` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.max_bitrate_kbps` | `8000` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.audio_sample_rate` | `48000` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.audio_bitrate_kbps` | `128` | https://www.facebook.com/business/help/1197310377458076 |
+| facebook | `video.formats.feed.cover` | `false` | https://developers.facebook.com/docs/video-api/guides/publishing |
+| facebook | `video.formats.reel.containers` | `["mp4"]` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.video_codecs` | `["h264","hevc","vp9","av1"]` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.audio_codecs` | `["aac"]` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.min_duration_s` | `3` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.max_duration_s` | `90` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.max_bytes` | `1073741824` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.min_fps` | `24` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.max_fps` | `60` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.min_ratio` | `0.5625` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.max_ratio` | `0.5625` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.max_long_side` | `1920` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.min_short_side` | `540` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.max_bitrate_kbps` | `8000` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.audio_sample_rate` | `48000` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.audio_bitrate_kbps` | `128` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| facebook | `video.formats.reel.cover` | `false` | https://developers.facebook.com/docs/video-api/guides/reels-publishing |
+| instagram | `mentions_max` | `20` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `first_comment` | `true` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media/comments |
+| instagram | `image.max_bytes` | `8388608` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `image.min_width` | `320` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `image.max_width` | `1440` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `carousel.max` | `10` | https://developers.facebook.com/docs/instagram-platform/content-publishing/ |
+| instagram | `carousel.video_items` | `true` | https://developers.facebook.com/docs/instagram-platform/content-publishing/ |
+| instagram | `video.formats.reel.containers` | `["mp4","mov"]` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.video_codecs` | `["h264","hevc"]` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.audio_codecs` | `["aac"]` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.min_duration_s` | `3` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.max_duration_s` | `900` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.max_bytes` | `314572800` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.min_fps` | `23` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.max_fps` | `60` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.min_ratio` | `0.01` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.max_ratio` | `10` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.max_long_side` | `1920` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.max_bitrate_kbps` | `25000` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.audio_sample_rate` | `48000` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.audio_bitrate_kbps` | `128` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.reel.cover` | `true` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.containers` | `["mp4","mov"]` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.video_codecs` | `["h264","hevc"]` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.audio_codecs` | `["aac"]` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.min_duration_s` | `3` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.max_duration_s` | `60` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.max_bytes` | `104857600` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.min_fps` | `23` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.max_fps` | `60` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.min_ratio` | `0.8` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.max_ratio` | `1.91` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.max_long_side` | `1920` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.max_bitrate_kbps` | `25000` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.audio_sample_rate` | `48000` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.audio_bitrate_kbps` | `128` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `video.formats.carousel_item.cover` | `false` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/media |
+| instagram | `rate_limits.0.limit` | `50` | https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-user/content_publishing_limit |
+| instagram | `rate_limits.1.limit` | `400` | https://developers.facebook.com/docs/instagram-platform/content-publishing/ |
+| linkedin | `caption_max` | `3000` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api |
+| linkedin | `first_comment` | `true` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/comments-api |
+| linkedin | `image.accepted_mimes` | `["image/jpeg","image/png","image/gif"]` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api |
+| linkedin | `image.max_bytes` | `8388608` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api |
+| linkedin | `image.max_width` | `4096` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api |
+| linkedin | `image.max_pixels` | `36152320` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api |
+| linkedin | `carousel.max` | `20` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api |
+| linkedin | `carousel.video_items` | `false` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.containers` | `["mp4"]` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.video_codecs` | `["h264"]` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.audio_codecs` | `["aac"]` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.min_duration_s` | `3` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.max_duration_s` | `1800` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.max_bytes` | `524288000` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.min_fps` | `10` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.max_fps` | `60` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.min_ratio` | `0.4166666666666667` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.max_ratio` | `2.4` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.max_long_side` | `4096` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.max_bitrate_kbps` | `30000` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.audio_sample_rate` | `48000` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.audio_bitrate_kbps` | `128` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |
+| linkedin | `video.formats.feed.cover` | `false` | https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api |

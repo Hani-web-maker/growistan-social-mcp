@@ -47,7 +47,7 @@ check_db() { # db
   migrations=$(psql -d "$1" -Atc "select count(*) from schema_migrations" 2>/dev/null || echo 0)
   brands=$(psql -d "$1" -Atc "select count(*) from brands")
   log "restored: $tables tables, $migrations migrations, $brands brands"
-  [ "$tables" -ge 10 ] && [ "$migrations" -ge 1 ] || die "restored database looks incomplete"
+  if [ "$tables" -lt 10 ] || [ "$migrations" -lt 1 ]; then die "restored database looks incomplete"; fi
 }
 
 need_passphrase
@@ -79,7 +79,7 @@ case "${1:-}" in
     check_db "$2"
     ;;
   media)
-    [ -n "${2:-}" ] && [ -n "${3:-}" ] || die "usage: restore.sh media <bucket> <target remote:path>"
+    if [ -z "${2:-}" ] || [ -z "${3:-}" ]; then die "usage: restore.sh media <bucket> <target remote:path>"; fi
     setup_rclone
     rclone copy "mediavault:current/$2" "$3" --transfers 4
     log "media bucket $2 restored to $3"
