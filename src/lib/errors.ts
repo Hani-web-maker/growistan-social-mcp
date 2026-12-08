@@ -2,6 +2,8 @@
  * Errors that reach Claude. Every one says what went wrong and the exact fix.
  * `code` is stable and machine-readable; `message` and `fix` are for the model.
  */
+import { scrubSecrets } from './secrets.js';
+
 export class ToolError extends Error {
   constructor(
     readonly code: string,
@@ -9,7 +11,7 @@ export class ToolError extends Error {
     readonly fix?: string,
     readonly details?: Record<string, unknown>,
   ) {
-    super(message);
+    super(scrubSecrets(message));
     this.name = 'ToolError';
   }
 

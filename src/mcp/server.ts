@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Caller, Deps } from '../context.js';
+import { scrubSecrets } from '../lib/secrets.js';
 import {
   audit,
   findBrand,
@@ -69,11 +70,14 @@ const idem = z
 type Handler<S extends z.ZodTypeAny> = (args: z.infer<S>, caller: Caller) => Promise<unknown>;
 
 function ok(result: unknown): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  return { content: [{ type: 'text', text: scrubSecrets(JSON.stringify(result)) }] };
 }
 
 function fail(err: ToolError): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: JSON.stringify(err.toJSON()) }] };
+  return {
+    isError: true,
+    content: [{ type: 'text', text: scrubSecrets(JSON.stringify(err.toJSON())) }],
+  };
 }
 
 export function buildMcpServer(deps: Deps, caller: Caller): McpServer {

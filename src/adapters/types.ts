@@ -12,6 +12,7 @@
  *
  * validate lives in src/rules (data-driven); listComments/reply arrive with the manager tools.
  */
+import { scrubSecrets } from '../lib/secrets.js';
 
 export type FetchFn = typeof fetch;
 
@@ -134,7 +135,7 @@ export class AdapterError extends Error {
     readonly retryAfterMs?: number,
     readonly code?: string,
   ) {
-    super(message);
+    super(scrubSecrets(message));
     this.name = 'AdapterError';
   }
 

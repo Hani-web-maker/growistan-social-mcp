@@ -128,6 +128,10 @@ jobs:
           if docker compose run --rm -T --entrypoint bash backup -c 'source /usr/local/bin/lib.sh; need_passphrase; setup_rclone; echo x | rclone rcat garage:growistan-media-private/drill/write-test'; then
             echo "the backup key can write to the media store"; exit 1
           fi
+          # A failed database dump fails the run (errexit holds inside each step).
+          if docker compose run --rm -T -e PGHOST=nowhere.invalid -e BACKUP_REMOTE=/backups/offsite backup once; then
+            echo "a failed dump was reported as success"; exit 1
+          fi
           # A wrong passphrase cannot decrypt.
           if docker compose run --rm -T -e BACKUP_REMOTE=/backups/offsite -e BACKUP_PASSPHRASE=wrong-wrong-wrong-wrong-wrong --entrypoint restore.sh backup drill; then exit 1; fi
       - name: Logs on failure

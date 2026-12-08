@@ -1,5 +1,6 @@
 import { AdapterError, readJson, type FetchFn } from '../adapters/types.js';
 import { graphError } from '../adapters/meta/graph.js';
+import { registerToken } from '../lib/secrets.js';
 
 /**
  * "Connect account" OAuth for Meta and LinkedIn (from social-studio, extended).
@@ -74,6 +75,7 @@ export class MetaConnect {
     const b1 = await readJson(r1);
     if (!r1.ok || typeof b1.access_token !== 'string')
       throw graphError(r1.status, b1, 'Meta login');
+    registerToken(b1.access_token);
 
     const u2 = new URL(this.graph('/oauth/access_token'));
     u2.searchParams.set('grant_type', 'fb_exchange_token');
@@ -84,6 +86,7 @@ export class MetaConnect {
     const b2 = await readJson(r2);
     if (!r2.ok || typeof b2.access_token !== 'string')
       throw graphError(r2.status, b2, 'Meta token exchange');
+    registerToken(b2.access_token);
     return b2.access_token;
   }
 
@@ -113,7 +116,7 @@ export class MetaConnect {
         out.push({
           id: p.id,
           name: p.name,
-          accessToken: p.access_token,
+          accessToken: (registerToken(p.access_token), p.access_token),
           ...(p.instagram_business_account ? { instagram: p.instagram_business_account } : {}),
         });
       }
@@ -172,6 +175,8 @@ export class LinkedInConnect {
         'Try connecting again.',
       );
     }
+    registerToken(body.access_token);
+    if (typeof body.refresh_token === 'string') registerToken(body.refresh_token);
     const now = Date.now();
     const me = await this.fetchFn('https://api.linkedin.com/v2/userinfo', {
       headers: { Authorization: `Bearer ${body.access_token}` },

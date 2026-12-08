@@ -9,6 +9,7 @@ import { randomToken, sha256Hex } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
 import { GoogleAuthError, GoogleClient } from '../connect/google.js';
 import { requireBrand } from './brands.js';
+import { registerToken } from '../lib/secrets.js';
 
 export const CONNECT_LINK_TTL_HOURS = 24;
 
@@ -63,9 +64,9 @@ export async function upsertAccount(
      WHERE id = $1 RETURNING *`,
     [
       id,
-      deps.enc.encrypt(a.token, aad(id, 'access')),
+      sealToken(deps, a.token, aad(id, 'access')),
       a.tokenExpiresAt ?? null,
-      a.refreshToken ? deps.enc.encrypt(a.refreshToken, aad(id, 'refresh')) : null,
+      a.refreshToken ? sealToken(deps, a.refreshToken, aad(id, 'refresh')) : null,
       a.refreshExpiresAt ?? null,
     ],
   );
@@ -87,7 +88,7 @@ export async function accessToken(deps: Deps, account: AccountRow): Promise<stri
       account.token_expires_at.getTime() - deps.now().getTime() > 120_000;
     if (!fresh) return refreshGoogle(deps, account);
   }
-  return deps.enc.decrypt(account.token_ciphertext, aad(account.id, 'access'));
+  return openToken(deps, account.token_ciphertext, aad(account.id, 'access'));
 }
 
 async function refreshGoogle(deps: Deps, account: AccountRow): Promise<string> {
@@ -98,7 +99,7 @@ async function refreshGoogle(deps: Deps, account: AccountRow): Promise<string> {
       'get_connect_link with platform="google_drive".',
     );
   }
-  const refresh = deps.enc.decrypt(account.refresh_ciphertext, aad(account.id, 'refresh'));
+  const refresh = openToken(deps, account.refresh_ciphertext, aad(account.id, 'refresh'));
   const g = new GoogleClient(
     deps.cfg.GOOGLE_CLIENT_ID,
     deps.cfg.GOOGLE_CLIENT_SECRET,
@@ -109,7 +110,7 @@ async function refreshGoogle(deps: Deps, account: AccountRow): Promise<string> {
     const expires = new Date(deps.now().getTime() + t.expires_in * 1000);
     await deps.db.query(
       'UPDATE accounts SET token_ciphertext = $2, token_expires_at = $3, last_error = NULL, updated_at = now() WHERE id = $1',
-      [account.id, deps.enc.encrypt(t.access_token, aad(account.id, 'access')), expires],
+      [account.id, sealToken(deps, t.access_token, aad(account.id, 'access')), expires],
     );
     return t.access_token;
   } catch (err) {
@@ -244,4 +245,19 @@ export async function requireAccount(
       'Call list_accounts.',
     );
   return a;
+}
+
+/**
+ * Platform credentials go in and out of storage only through these two, so every token this
+ * process holds is known to the scrubber (src/lib/secrets.ts) and can never be echoed out.
+ */
+function sealToken(deps: Pick<Deps, 'enc'>, token: string, aadValue: string): string {
+  registerToken(token);
+  return deps.enc.encrypt(token, aadValue);
+}
+
+function openToken(deps: Pick<Deps, 'enc'>, ciphertext: string, aadValue: string): string {
+  const token = deps.enc.decrypt(ciphertext, aadValue);
+  registerToken(token);
+  return token;
 }

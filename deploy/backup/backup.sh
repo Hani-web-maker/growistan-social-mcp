@@ -14,12 +14,21 @@ alert() {
   fi
 }
 
+# A folder that does not exist yet (no monthly dump so far, nothing deleted from the media
+# store yet) has nothing to prune.
+exists() { rclone lsf --max-depth 1 "$1" >/dev/null 2>&1; }
+
+# Delete files older than $2 days under $1.
+prune() {
+  if exists "$1"; then rclone delete --min-age "${2}d" "$1"; fi
+}
+
 backup_db() {
   need_passphrase
   local ts tmp out
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   # Custom format: compressed, restorable table by table with pg_restore.
   pg_dump --format=custom --compress=6 --no-owner --file "$tmp/db.dump"
   pg_restore --list "$tmp/db.dump" >/dev/null # the dump is readable
@@ -40,8 +49,8 @@ backup_db() {
       rclone copyto "$out" "$OFFSITE/db/monthly/$(basename "$out")"
       rclone copyto "$out.sha256" "$OFFSITE/db/monthly/$(basename "$out").sha256"
     fi
-    rclone delete --min-age "${DAILY_KEEP_DAYS}d" "$OFFSITE/db/daily"
-    rclone delete --min-age "${MONTHLY_KEEP_DAYS}d" "$OFFSITE/db/monthly"
+    prune "$OFFSITE/db/daily" "$DAILY_KEEP_DAYS"
+    prune "$OFFSITE/db/monthly" "$MONTHLY_KEEP_DAYS"
     log "database dump copied off-site"
   else
     log "WARNING: no off-site target (BACKUP_S3_ENDPOINT); the dump is only on this server"
@@ -61,15 +70,23 @@ backup_media() {
     rclone sync "garage:$bucket" "mediavault:current/$bucket" \
       --backup-dir "mediavault:deleted/$day/$bucket" --fast-list --transfers 4
   done
-  rclone delete --min-age "${MEDIA_DELETED_KEEP_DAYS}d" "mediavault:deleted" || true
-  rclone rmdirs --leave-root "mediavault:deleted" || true
+  prune "mediavault:deleted" "$MEDIA_DELETED_KEEP_DAYS"
+  if exists "mediavault:deleted"; then rclone rmdirs --leave-root "mediavault:deleted"; fi
   log "media synced off-site (encrypted)"
 }
 
+# Each part runs in its own subshell with errexit in force. (Calling a function as
+# `f || handler` would switch errexit off inside it, so a failed pg_dump would not stop it.)
 run_once() {
-  local failed=0
-  backup_db || { failed=1; alert "Database backup FAILED on $(hostname)"; }
-  backup_media || { failed=1; alert "Media backup FAILED on $(hostname)"; }
+  local failed=0 rc
+  set +e
+  (set -e; backup_db); rc=$?
+  set -e
+  [ "$rc" = 0 ] || { failed=1; alert "Database backup FAILED on $(hostname)"; }
+  set +e
+  (set -e; backup_media); rc=$?
+  set -e
+  [ "$rc" = 0 ] || { failed=1; alert "Media backup FAILED on $(hostname)"; }
   return "$failed"
 }
 

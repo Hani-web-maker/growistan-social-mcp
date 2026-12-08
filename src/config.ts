@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { registerSecret, urlPassword } from './lib/secrets.js';
 
 const bool = z
   .enum(['true', 'false', '1', '0', ''])
@@ -135,6 +136,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid environment configuration:\n${issues.join('\n')}`);
   }
   const cfg = parsed.data;
+  // Everything secret in the config is scrubbed from any text that leaves the process.
+  for (const s of [
+    cfg.SESSION_SECRET,
+    cfg.GOOGLE_CLIENT_SECRET,
+    cfg.S3_SECRET_ACCESS_KEY,
+    cfg.META_APP_SECRET,
+    cfg.LINKEDIN_CLIENT_SECRET,
+    urlPassword(cfg.DATABASE_URL),
+    urlPassword(cfg.REDIS_URL),
+    ...cfg.ENCRYPTION_KEYS.split(',').map((p) => p.slice(p.indexOf(':') + 1).trim()),
+  ])
+    registerSecret(s);
   if (cfg.NODE_ENV === 'production') {
     if (cfg.ENABLE_MOCK_PLATFORM)
       throw new Error('ENABLE_MOCK_PLATFORM must be false in production.');
