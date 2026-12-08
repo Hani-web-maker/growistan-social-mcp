@@ -45,6 +45,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
+      - name: Shell scripts (shellcheck)
+        run: shellcheck -x -P SCRIPTDIR -s bash deploy/*.sh deploy/backup/*.sh
       - name: Unit + integration tests with coverage gates
         run: pnpm coverage
       - run: pnpm build
@@ -94,6 +96,38 @@ jobs:
           test "$(curl $R -o /dev/null -w '%{http_code}' -X POST https://social.localhost/mcp)" = 401
           test "$(curl $R -o /dev/null -w '%{http_code}' -X PUT https://media.localhost/x)" = 405
           docker compose ps
+      - name: No owner or backup secret inside the app and worker containers
+        run: |
+          for svc in app worker; do
+            for k in POSTGRES_PASSWORD GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN BACKUP_PASSPHRASE BACKUP_S3_SECRET_ACCESS_KEY BACKUP_SOURCE_SECRET_ACCESS_KEY; do
+              v=$(docker compose exec -T "$svc" printenv "$k" || true)
+              test -z "$v" || { echo "$svc holds $k"; exit 1; }
+            done
+          done
+          test -z "$(docker compose exec -T app printenv WORKER_DB_PASSWORD || true)"
+          test -z "$(docker compose exec -T worker printenv APP_DB_PASSWORD || true)"
+      - name: Encrypted backup, media sync and restore drill
+        run: |
+          # A media object to back up, written with the app's key.
+          docker compose exec -T app node -e "
+            const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+            const c = new S3Client({ endpoint: process.env.S3_ENDPOINT, region: process.env.S3_REGION, forcePathStyle: true });
+            c.send(new PutObjectCommand({ Bucket: process.env.S3_BUCKET_PRIVATE, Key: 'drill/hello.txt', Body: 'drill' })).then(() => console.log('object written'));
+          "
+          B="docker compose run --rm -T -e BACKUP_REMOTE=/backups/offsite -e BACKUP_FORCE_MONTHLY=1 backup"
+          $B once
+          sudo find backups -type f | sort
+          ! sudo grep -rq drill backups/offsite/media || { echo "media name or content is readable off-site"; exit 1; }
+          ! sudo grep -aq CREATE backups/offsite/db/daily/*.dump.bin || { echo "dump is not encrypted"; exit 1; }
+          docker compose run --rm -T -e BACKUP_REMOTE=/backups/offsite --entrypoint restore.sh backup drill
+          docker compose run --rm -T -e BACKUP_REMOTE=/backups/offsite --entrypoint restore.sh backup media growistan-media-private /backups/restored
+          test "$(sudo cat backups/restored/drill/hello.txt)" = drill
+          # The backup's Garage key is read-only.
+          if docker compose run --rm -T --entrypoint bash backup -c 'source /usr/local/bin/lib.sh; need_passphrase; setup_rclone; echo x | rclone rcat garage:growistan-media-private/drill/write-test'; then
+            echo "the backup key can write to the media store"; exit 1
+          fi
+          # A wrong passphrase cannot decrypt.
+          if docker compose run --rm -T -e BACKUP_REMOTE=/backups/offsite -e BACKUP_PASSPHRASE=wrong-wrong-wrong-wrong-wrong --entrypoint restore.sh backup drill; then exit 1; fi
       - name: Logs on failure
         if: failure()
         run: docker compose logs --tail 200

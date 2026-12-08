@@ -41,9 +41,10 @@ section 1 on the same day, because reviews run in parallel and take 1–4 weeks.
       provider (Hetzner Object Storage in another region, Backblaze B2, or
       Cloudflare R2). Create a key limited to that bucket. Put
       `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`,
-      `BACKUP_S3_SECRET_ACCESS_KEY` into `.env`, and generate
-      `BACKUP_PASSPHRASE` with `openssl rand -base64 32` — **store a copy of the
-      passphrase in your password manager**; without it the backups cannot be restored.
+      `BACKUP_S3_SECRET_ACCESS_KEY` into `.env`, then `docker compose up -d backup`.
+      `install.sh` generates `BACKUP_PASSPHRASE`: **copy it from `.env` into your password
+      manager** (`grep ^BACKUP_PASSPHRASE= .env`); without it the backups cannot be restored.
+      Afterwards run the drill once: `docker compose run --rm --entrypoint restore.sh backup drill`.
 - [ ] **GitHub deploy secrets** (repo → Settings → Secrets and variables → Actions):
       `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY` (a dedicated deploy key, not your
       personal key), `VPS_KNOWN_HOSTS` (output of `ssh-keyscan <VPS IP>`).

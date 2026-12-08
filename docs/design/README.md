@@ -15,5 +15,6 @@ against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VE
 | [media.md](media.md)                   | Import (URL/Drive/base64), SSRF guard, renditions, storage  |
 | [video.md](video.md)                   | Video conversion, sandbox, rendition jobs, video uploads    |
 | [metrics-delete.md](metrics-delete.md) | Metrics windows, deleting posts, token-expiry warnings      |
+| [backups.md](backups.md)               | Encrypted backups, media sync, restore drill, secret scrub  |
 | [adapters.md](adapters.md)             | Facebook, Instagram, LinkedIn adapters; error classes       |
 | [tool-design.md](tool-design.md)       | MCP tool surface and conventions                            |
