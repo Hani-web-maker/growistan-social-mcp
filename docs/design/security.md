@@ -31,8 +31,6 @@ ability to publish under a brand, client media, the audit trail.
 
 - RLS does not stop a fully compromised app process (it holds the `gsm_app` login and can set
   any scope); see `rls.md`.
-- The generic idempotency wrapper commits its key after the tool's own transaction: a crash
-  in between can let a retried non-create tool run twice (create_post is fully transactional).
 - LinkedIn crash during the publish call cannot be reconciled automatically (API restriction):
   the target goes to `needs_review` for a human.
 - Anyone with the allow-listed Google account (and its 2FA) has full control: protect it.

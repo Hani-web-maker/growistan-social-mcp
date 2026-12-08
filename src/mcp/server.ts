@@ -91,7 +91,11 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       name,
       {
         description,
-        inputSchema: schema,
+        // Every write tool takes an idempotency_key (the server dedupes; see withIdempotency).
+        inputSchema:
+          hints.readOnly || 'idempotency_key' in schema.shape
+            ? schema
+            : schema.extend({ idempotency_key: idem }),
         annotations: {
           readOnlyHint: hints.readOnly ?? false,
           destructiveHint: hints.destructive ?? false,

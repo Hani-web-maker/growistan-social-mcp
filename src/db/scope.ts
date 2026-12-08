@@ -17,6 +17,11 @@ export interface DbScope {
   user: string;
   brandId?: string | null;
   link?: string | null;
+  /**
+   * When set, every query in this scope runs on this one client, inside its open transaction
+   * (see `inOneTransaction`); nested `tx()` calls become savepoints.
+   */
+  pinned?: pg.PoolClient;
 }
 
 const als = new AsyncLocalStorage<DbScope>();
@@ -46,7 +51,48 @@ export function narrowTo(brandId: string): void {
   s.brandId = brandId;
 }
 
-type ScopedClient = pg.PoolClient & { gsmScopeKey?: string };
+type ScopedClient = pg.PoolClient & { gsmScopeKey?: string; gsmGuarded?: boolean };
+
+/** A view of the pinned client whose release() does nothing (the owner releases it). */
+function borrowed(client: pg.PoolClient): pg.PoolClient {
+  return new Proxy(client, {
+    get(target, prop) {
+      if (prop === 'release') return () => undefined;
+      const v: unknown = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(target) : v;
+    },
+  });
+}
+
+/**
+ * Run `fn` with every query of the current scope on one client inside one transaction:
+ * either all of its database effects commit together, or none do. Used by the idempotency
+ * layer so that a tool's writes and its idempotency record are atomic (issue #19).
+ */
+export async function inOneTransaction<T>(
+  db: pg.Pool,
+  fn: (client: pg.PoolClient) => Promise<T>,
+): Promise<T> {
+  const outer = als.getStore();
+  if (outer?.pinned) return fn(borrowed(outer.pinned));
+  const client = await db.connect();
+  let broken: Error | undefined;
+  try {
+    await client.query('BEGIN');
+    const out = await als.run({ ...(outer ?? { user: '' }), pinned: client }, () =>
+      fn(borrowed(client)),
+    );
+    await client.query('COMMIT');
+    return out;
+  } catch (err) {
+    await client.query('ROLLBACK').catch((e: Error) => {
+      broken = e; // the connection is gone: do not return it to the pool
+    });
+    throw err;
+  } finally {
+    client.release(broken);
+  }
+}
 
 function scopeKey(s: DbScope | undefined): string {
   return s ? `${s.user}\u0000${s.brandId ?? ''}\u0000${s.link ?? ''}` : '\u0000\u0000';
@@ -86,7 +132,24 @@ export class TenantPool extends pg.Pool {
   ): Promise<pg.PoolClient> | void {
     const scope = als.getStore();
     const snapshot = scope ? { ...scope } : undefined;
+    if (scope?.pinned) {
+      const pinned = scope.pinned as ScopedClient;
+      // Re-apply: the scope may have been narrowed since the transaction began.
+      const p = apply(pinned, snapshot).then(() => borrowed(pinned));
+      if (!callback) return p;
+      p.then(
+        (c) => callback(undefined, c, () => undefined),
+        (err: Error) => callback(err, undefined, () => undefined),
+      );
+      return;
+    }
     const p = super.connect().then(async (client: ScopedClient) => {
+      if (!client.gsmGuarded) {
+        // A checked-out client whose server connection dies emits 'error'; the failing query
+        // already rejects, so the event itself must not crash the process.
+        client.on('error', () => undefined);
+        client.gsmGuarded = true;
+      }
       try {
         await apply(client, snapshot);
       } catch (err) {
