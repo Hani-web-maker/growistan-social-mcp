@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { withScope } from '../db/scope.js';
 import type { Deps } from '../context.js';
 import {
   audit,
@@ -30,6 +31,8 @@ import { refreshPostStatus, type TargetRow } from '../services/posts.js';
 export const RETRY_DELAYS_MS = [2 * 60_000, 10 * 60_000, 30 * 60_000];
 export const MISSED_AFTER_MS = 6 * 3_600_000;
 export const LEASE_MS = 10 * 60_000;
+/** The RLS principal of the worker; with gsm_worker it only ever sees one brand at a time. */
+export const WORKER_PRINCIPAL = 'system:worker';
 const PAUSE_RECHECK_MS = 60_000;
 
 class LeaseLost extends Error {}
@@ -56,17 +59,9 @@ export class Publisher {
 
   private async claim(limit: number): Promise<TargetRow[]> {
     const now = this.deps.now();
+    // SECURITY DEFINER entry point: the worker role cannot read other brands' rows directly.
     const r = await this.deps.db.query<TargetRow>(
-      `WITH due AS (
-         SELECT id FROM post_targets
-         WHERE status IN ('scheduled', 'retry_wait') AND next_attempt_at <= $2
-         ORDER BY next_attempt_at
-         FOR UPDATE SKIP LOCKED
-         LIMIT $3
-       )
-       UPDATE post_targets t SET status = 'publishing', lease_owner = $1, lease_until = $4,
-         attempt_started_at = $2, updated_at = now()
-       FROM due WHERE t.id = due.id RETURNING t.*`,
+      'SELECT * FROM worker_claim_due($1, $2, $3, $4)',
       [this.workerId, now, limit, new Date(now.getTime() + LEASE_MS)],
     );
     return r.rows;
@@ -120,7 +115,12 @@ export class Publisher {
     };
   }
 
-  async process(t: TargetRow): Promise<void> {
+  /** Publish one claimed target, inside that target's brand scope (RLS sees only that brand). */
+  process(t: TargetRow): Promise<void> {
+    return withScope({ user: WORKER_PRINCIPAL, brandId: t.brand_id }, () => this.processScoped(t));
+  }
+
+  private async processScoped(t: TargetRow): Promise<void> {
     const log = this.deps.log.child({ target: t.id, platform: t.platform });
     try {
       const now = this.deps.now();
@@ -323,62 +323,63 @@ export class Publisher {
   async recoverExpired(limit: number): Promise<number> {
     const now = this.deps.now();
     const r = await this.deps.db.query<TargetRow>(
-      `WITH stale AS (
-         SELECT id FROM post_targets WHERE status = 'publishing' AND lease_until < $2
-         ORDER BY lease_until FOR UPDATE SKIP LOCKED LIMIT $3
-       )
-       UPDATE post_targets t SET lease_owner = $1, lease_until = $4, updated_at = now()
-       FROM stale WHERE t.id = stale.id RETURNING t.*`,
+      'SELECT * FROM worker_claim_expired($1, $2, $3, $4)',
       [this.workerId, now, limit, new Date(now.getTime() + LEASE_MS)],
     );
     for (const t of r.rows) {
-      const log = this.deps.log.child({ target: t.id, platform: t.platform });
-      try {
-        const account = await one<AccountRow>(
-          this.deps.db,
-          'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2',
-          [t.brand_id, t.account_id],
-        );
-        const adapter = this.deps.adapters.get(t.platform);
-        if (!account || !adapter) {
-          await this.finishFailed(
-            t,
-            'needs_review',
-            'reconcile_impossible',
-            'The server stopped mid-publish and the account/platform is gone, so we cannot check.',
-            'Check the platform by hand.',
-          );
-          continue;
-        }
-        const outcome = await adapter.reconcile(await this.request(t, account));
-        if (outcome.state === 'published') {
-          await this.finishPublished(t, account, outcome.result, t.checkpoint);
-        } else if (outcome.state === 'not_published') {
-          await this.update(
-            t,
-            "status = 'retry_wait', attempts = attempts + 1, next_attempt_at = $3, lease_owner = NULL, lease_until = NULL",
-            [now],
-          );
-          await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
-        } else {
-          await this.finishFailed(
-            t,
-            'needs_review',
-            'outcome_unknown',
-            `The server stopped mid-publish. ${outcome.reason}`,
-            'Check the platform. If the post is not there, call retry_post with confirm_not_published: true.',
-          );
-        }
-        log.warn({ outcome: outcome.state }, 'reconciled an interrupted publish');
-      } catch (err) {
-        if (err instanceof LeaseLost) continue;
-        log.error({ err }, 'reconcile failed; will try again');
-        await this.deps.db.query(
-          'UPDATE post_targets SET lease_owner = NULL, lease_until = $3 WHERE id = $1 AND lease_owner = $2',
-          [t.id, this.workerId, new Date(now.getTime() + 2 * 60_000)],
-        );
-      }
+      await withScope({ user: WORKER_PRINCIPAL, brandId: t.brand_id }, () =>
+        this.reconcileScoped(t, now),
+      );
     }
     return r.rows.length;
+  }
+
+  private async reconcileScoped(t: TargetRow, now: Date): Promise<void> {
+    const log = this.deps.log.child({ target: t.id, platform: t.platform });
+    try {
+      const account = await one<AccountRow>(
+        this.deps.db,
+        'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2',
+        [t.brand_id, t.account_id],
+      );
+      const adapter = this.deps.adapters.get(t.platform);
+      if (!account || !adapter) {
+        await this.finishFailed(
+          t,
+          'needs_review',
+          'reconcile_impossible',
+          'The server stopped mid-publish and the account/platform is gone, so we cannot check.',
+          'Check the platform by hand.',
+        );
+        return;
+      }
+      const outcome = await adapter.reconcile(await this.request(t, account));
+      if (outcome.state === 'published') {
+        await this.finishPublished(t, account, outcome.result, t.checkpoint);
+      } else if (outcome.state === 'not_published') {
+        await this.update(
+          t,
+          "status = 'retry_wait', attempts = attempts + 1, next_attempt_at = $3, lease_owner = NULL, lease_until = NULL",
+          [now],
+        );
+        await refreshPostStatus(this.deps.db, t.brand_id, t.post_id);
+      } else {
+        await this.finishFailed(
+          t,
+          'needs_review',
+          'outcome_unknown',
+          `The server stopped mid-publish. ${outcome.reason}`,
+          'Check the platform. If the post is not there, call retry_post with confirm_not_published: true.',
+        );
+      }
+      log.warn({ outcome: outcome.state }, 'reconciled an interrupted publish');
+    } catch (err) {
+      if (err instanceof LeaseLost) return;
+      log.error({ err }, 'reconcile failed; will try again');
+      await this.deps.db.query(
+        'UPDATE post_targets SET lease_owner = NULL, lease_until = $3 WHERE id = $1 AND lease_owner = $2',
+        [t.id, this.workerId, new Date(now.getTime() + 2 * 60_000)],
+      );
+    }
   }
 }

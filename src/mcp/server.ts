@@ -12,6 +12,7 @@ import {
   setGlobalKill,
   withIdempotency,
 } from '../db/repo.js';
+import { asActor } from '../db/scope.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
 import { formatLocal } from '../lib/time.js';
@@ -98,49 +99,51 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
           openWorldHint: !hints.readOnly,
         },
       },
-      (async (args: z.infer<S>) => {
-        const log = deps.log.child({
-          tool: name,
-          req: caller.actor.requestId,
-          client: caller.actor.id,
-        });
-        try {
-          const a = args as Record<string, unknown>;
-          const key =
-            typeof a.idempotency_key === 'string' && name !== 'create_post' && !a.dry_run
-              ? a.idempotency_key
-              : undefined;
-          if (key) {
-            const { result, replayed } = await withIdempotency(
-              deps.db,
-              `${name}:${caller.actor.id}`,
-              key,
-              sha256Hex(stableStringify(a)),
-              () => handler(args, caller),
-            );
-            return ok(replayed ? { ...(result as object), idempotent_replay: true } : result);
-          }
-          return ok(await handler(args, caller));
-        } catch (err) {
-          if (err instanceof ToolError) return fail(err);
-          if (err instanceof IdempotencyConflict)
+      (async (args: z.infer<S>) =>
+        // Every tool call runs in its own RLS scope as the signed-in person.
+        asActor(caller.actor, async () => {
+          const log = deps.log.child({
+            tool: name,
+            req: caller.actor.requestId,
+            client: caller.actor.id,
+          });
+          try {
+            const a = args as Record<string, unknown>;
+            const key =
+              typeof a.idempotency_key === 'string' && name !== 'create_post' && !a.dry_run
+                ? a.idempotency_key
+                : undefined;
+            if (key) {
+              const { result, replayed } = await withIdempotency(
+                deps.db,
+                `${name}:${caller.actor.id}`,
+                key,
+                sha256Hex(stableStringify(a)),
+                () => handler(args, caller),
+              );
+              return ok(replayed ? { ...(result as object), idempotent_replay: true } : result);
+            }
+            return ok(await handler(args, caller));
+          } catch (err) {
+            if (err instanceof ToolError) return fail(err);
+            if (err instanceof IdempotencyConflict)
+              return fail(
+                new ToolError(
+                  'idempotency_conflict',
+                  err.message,
+                  'Use a new idempotency_key for a different action.',
+                ),
+              );
+            log.error({ err }, 'tool failed');
             return fail(
               new ToolError(
-                'idempotency_conflict',
-                err.message,
-                'Use a new idempotency_key for a different action.',
+                'internal_error',
+                `Something went wrong on the server (request ${caller.actor.requestId ?? 'n/a'}).`,
+                'Try again in a minute; if it repeats, tell a Growistan admin and quote the request id.',
               ),
             );
-          log.error({ err }, 'tool failed');
-          return fail(
-            new ToolError(
-              'internal_error',
-              `Something went wrong on the server (request ${caller.actor.requestId ?? 'n/a'}).`,
-              'Try again in a minute; if it repeats, tell a Growistan admin and quote the request id.',
-            ),
-          );
-        }
-      }) as never,
+          }
+        })) as never,
     );
   }
 
@@ -450,11 +453,13 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'brand-kit',
     new ResourceTemplate('brand://{slug}/kit', {
       list: async () => ({
-        resources: (await listBrands(deps.db, caller.brandAccess)).map((b) => ({
-          uri: `brand://${b.slug}/kit`,
-          name: `${b.name} brand kit`,
-          mimeType: 'application/json',
-        })),
+        resources: (await asActor(caller.actor, () => listBrands(deps.db, caller.brandAccess))).map(
+          (b) => ({
+            uri: `brand://${b.slug}/kit`,
+            name: `${b.name} brand kit`,
+            mimeType: 'application/json',
+          }),
+        ),
       }),
     }),
     {
@@ -463,7 +468,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       mimeType: 'application/json',
     },
     async (uri, vars) => {
-      const b = await findBrand(deps.db, String(vars.slug));
+      const b = await asActor(caller.actor, () => findBrand(deps.db, String(vars.slug)));
       if (!b || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(b.id)))
         throw new Error('Brand not found');
       return {

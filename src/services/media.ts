@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { asActor } from '../db/scope.js';
 import type { Caller, Deps } from '../context.js';
 import { audit, listAccounts, many, one } from '../db/repo.js';
 import { DriveClient } from '../connect/google.js';
@@ -109,74 +110,76 @@ export async function importMedia(
   caller: Caller,
   input: { brand: string; source: MediaSource; tags?: string[]; alt_text?: string },
 ): Promise<Record<string, unknown>> {
-  const brand = await requireBrand(deps, caller, input.brand);
-  const maxBytes = Math.max(deps.cfg.MEDIA_MAX_IMAGE_BYTES, deps.cfg.MEDIA_MAX_VIDEO_BYTES);
-  const incoming: Incoming[] = [];
-  const src = input.source;
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    const maxBytes = Math.max(deps.cfg.MEDIA_MAX_IMAGE_BYTES, deps.cfg.MEDIA_MAX_VIDEO_BYTES);
+    const incoming: Incoming[] = [];
+    const src = input.source;
 
-  if (src.type === 'url') {
-    const d = await safeFetch(src.url, { maxBytes });
-    incoming.push({
-      body: d.body,
-      source: { type: 'url', url: d.finalUrl },
-      filename: new URL(d.finalUrl).pathname.split('/').pop() || undefined,
-    });
-  } else if (src.type === 'base64') {
-    const clean = src.data.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean))
-      throw new ToolError(
-        'invalid_base64',
-        'data is not valid base64.',
-        'Send the raw base64 of the file (a data: URL prefix is fine).',
-      );
-    incoming.push({
-      body: Buffer.from(clean, 'base64'),
-      source: { type: 'base64' },
-      ...(src.filename ? { filename: src.filename } : {}),
-    });
-  } else if (src.type === 'drive_file') {
-    const drive = await driveFor(deps, brand.id);
-    const meta = await drive.getFile(src.file_id);
-    incoming.push({
-      body: await drive.download(src.file_id, maxBytes),
-      source: { type: 'drive_file', file_id: src.file_id, name: meta.name },
-      filename: meta.name,
-    });
-  } else {
-    if (!src.folder_id && !src.path)
-      throw new ToolError(
-        'missing_folder',
-        'drive_folder needs folder_id or path.',
-        'Pass path: "Social/Photos" or the folder_id.',
-      );
-    const drive = await driveFor(deps, brand.id);
-    const folderId = src.folder_id ?? (await drive.resolveFolderPath(src.path!));
-    const files = await drive.listMedia(folderId, src.pick === 'latest' ? src.limit : 20);
-    if (files.length === 0)
-      throw new ToolError(
-        'drive_folder_empty',
-        'No images or videos in that Drive folder.',
-        'Upload media to the folder first.',
-      );
-    for (const f of files.slice(0, src.pick === 'latest' ? src.limit : 20)) {
+    if (src.type === 'url') {
+      const d = await safeFetch(src.url, { maxBytes });
       incoming.push({
-        body: await drive.download(f.id, maxBytes),
-        source: {
-          type: 'drive_file',
-          file_id: f.id,
-          name: f.name,
-          folder_id: folderId,
-          created_time: f.createdTime,
-        },
-        filename: f.name,
+        body: d.body,
+        source: { type: 'url', url: d.finalUrl },
+        filename: new URL(d.finalUrl).pathname.split('/').pop() || undefined,
       });
+    } else if (src.type === 'base64') {
+      const clean = src.data.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean))
+        throw new ToolError(
+          'invalid_base64',
+          'data is not valid base64.',
+          'Send the raw base64 of the file (a data: URL prefix is fine).',
+        );
+      incoming.push({
+        body: Buffer.from(clean, 'base64'),
+        source: { type: 'base64' },
+        ...(src.filename ? { filename: src.filename } : {}),
+      });
+    } else if (src.type === 'drive_file') {
+      const drive = await driveFor(deps, brand.id);
+      const meta = await drive.getFile(src.file_id);
+      incoming.push({
+        body: await drive.download(src.file_id, maxBytes),
+        source: { type: 'drive_file', file_id: src.file_id, name: meta.name },
+        filename: meta.name,
+      });
+    } else {
+      if (!src.folder_id && !src.path)
+        throw new ToolError(
+          'missing_folder',
+          'drive_folder needs folder_id or path.',
+          'Pass path: "Social/Photos" or the folder_id.',
+        );
+      const drive = await driveFor(deps, brand.id);
+      const folderId = src.folder_id ?? (await drive.resolveFolderPath(src.path!));
+      const files = await drive.listMedia(folderId, src.pick === 'latest' ? src.limit : 20);
+      if (files.length === 0)
+        throw new ToolError(
+          'drive_folder_empty',
+          'No images or videos in that Drive folder.',
+          'Upload media to the folder first.',
+        );
+      for (const f of files.slice(0, src.pick === 'latest' ? src.limit : 20)) {
+        incoming.push({
+          body: await drive.download(f.id, maxBytes),
+          source: {
+            type: 'drive_file',
+            file_id: f.id,
+            name: f.name,
+            folder_id: folderId,
+            created_time: f.createdTime,
+          },
+          filename: f.name,
+        });
+      }
     }
-  }
 
-  const out: Record<string, unknown>[] = [];
-  for (const item of incoming)
-    out.push(await storeOne(deps, caller, brand.id, item, input.tags ?? [], input.alt_text));
-  return { brand_id: brand.id, media: out };
+    const out: Record<string, unknown>[] = [];
+    for (const item of incoming)
+      out.push(await storeOne(deps, caller, brand.id, item, input.tags ?? [], input.alt_text));
+    return { brand_id: brand.id, media: out };
+  });
 }
 
 async function storeOne(
@@ -255,27 +258,31 @@ export async function listMedia(
     limit?: number;
   },
 ): Promise<Record<string, unknown>> {
-  const brand = await requireBrand(deps, caller, input.brand);
-  const limit = Math.min(input.limit ?? 20, 50);
-  const before = input.cursor ? new Date(Buffer.from(input.cursor, 'base64url').toString()) : null;
-  const rows = await many<MediaRow>(
-    deps.db,
-    `SELECT m.* FROM media m WHERE m.brand_id = $1
-       AND ($2::text IS NULL OR $2 = ANY(m.tags))
-       AND ($3::text IS NULL OR m.kind = $3)
-       AND ($4::timestamptz IS NULL OR m.created_at < $4)
-       AND (NOT $5 OR NOT EXISTS (SELECT 1 FROM posts p WHERE p.brand_id = m.brand_id AND m.id = ANY(p.media_ids) AND p.status NOT IN ('cancelled','rejected')))
-     ORDER BY m.created_at DESC LIMIT $6`,
-    [brand.id, input.tag ?? null, input.kind ?? null, before, input.unused ?? false, limit + 1],
-  );
-  const page = rows.slice(0, limit);
-  return {
-    media: page.map(mediaView),
-    next_cursor:
-      rows.length > limit
-        ? Buffer.from(page[page.length - 1]!.created_at.toISOString()).toString('base64url')
-        : null,
-  };
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    const limit = Math.min(input.limit ?? 20, 50);
+    const before = input.cursor
+      ? new Date(Buffer.from(input.cursor, 'base64url').toString())
+      : null;
+    const rows = await many<MediaRow>(
+      deps.db,
+      `SELECT m.* FROM media m WHERE m.brand_id = $1
+         AND ($2::text IS NULL OR $2 = ANY(m.tags))
+         AND ($3::text IS NULL OR m.kind = $3)
+         AND ($4::timestamptz IS NULL OR m.created_at < $4)
+         AND (NOT $5 OR NOT EXISTS (SELECT 1 FROM posts p WHERE p.brand_id = m.brand_id AND m.id = ANY(p.media_ids) AND p.status NOT IN ('cancelled','rejected')))
+       ORDER BY m.created_at DESC LIMIT $6`,
+      [brand.id, input.tag ?? null, input.kind ?? null, before, input.unused ?? false, limit + 1],
+    );
+    const page = rows.slice(0, limit);
+    return {
+      media: page.map(mediaView),
+      next_cursor:
+        rows.length > limit
+          ? Buffer.from(page[page.length - 1]!.created_at.toISOString()).toString('base64url')
+          : null,
+    };
+  });
 }
 
 export async function requireMedia(
@@ -356,48 +363,50 @@ export async function prepareMedia(
   caller: Caller,
   input: { brand: string; media_id: string; platforms: string[] },
 ): Promise<Record<string, unknown>> {
-  const brand = await requireBrand(deps, caller, input.brand);
-  const [m] = await requireMedia(deps, brand.id, [input.media_id]);
-  const results: Record<string, unknown>[] = [];
-  for (const platform of input.platforms) {
-    rulesFor(platform);
-    const issues = validateForPlatform(platform, { caption: '' }, [
-      {
-        id: m!.id,
-        kind: m!.kind,
-        mime: m!.mime,
-        width: m!.width,
-        height: m!.height,
-        bytes: Number(m!.bytes),
-      },
-    ]).filter((i) => i.media_id);
-    const blocking = issues.filter((i) => i.severity === 'error');
-    if (blocking.length) {
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    const [m] = await requireMedia(deps, brand.id, [input.media_id]);
+    const results: Record<string, unknown>[] = [];
+    for (const platform of input.platforms) {
+      rulesFor(platform);
+      const issues = validateForPlatform(platform, { caption: '' }, [
+        {
+          id: m!.id,
+          kind: m!.kind,
+          mime: m!.mime,
+          width: m!.width,
+          height: m!.height,
+          bytes: Number(m!.bytes),
+        },
+      ]).filter((i) => i.media_id);
+      const blocking = issues.filter((i) => i.severity === 'error');
+      if (blocking.length) {
+        results.push({
+          platform,
+          ok: false,
+          cannot_fix: blocking.map((i) => ({ code: i.code, message: i.message, fix: i.fix })),
+        });
+        continue;
+      }
+      const r = await ensureRendition(deps, m!, platform);
       results.push({
         platform,
-        ok: false,
-        cannot_fix: blocking.map((i) => ({ code: i.code, message: i.message, fix: i.fix })),
+        ok: true,
+        preview_url: r.public_url,
+        width: r.width,
+        height: r.height,
+        bytes: Number(r.bytes),
+        changes: r.changes,
       });
-      continue;
     }
-    const r = await ensureRendition(deps, m!, platform);
-    results.push({
-      platform,
-      ok: true,
-      preview_url: r.public_url,
-      width: r.width,
-      height: r.height,
-      bytes: Number(r.bytes),
-      changes: r.changes,
+    await audit(deps.db, {
+      brandId: brand.id,
+      actor: caller.actor,
+      action: 'media.prepare',
+      target: m!.id,
+      result: 'ok',
+      detail: { platforms: input.platforms },
     });
-  }
-  await audit(deps.db, {
-    brandId: brand.id,
-    actor: caller.actor,
-    action: 'media.prepare',
-    target: m!.id,
-    result: 'ok',
-    detail: { platforms: input.platforms },
+    return { media_id: m!.id, renditions: results };
   });
-  return { media_id: m!.id, renditions: results };
 }
