@@ -3,6 +3,7 @@ import { AdapterError } from '../adapters/types.js';
 import { audit, one, type AccountRow } from '../db/repo.js';
 import { asActor } from '../db/scope.js';
 import { ToolError } from '../lib/errors.js';
+import { platformAccess } from '../rules/access.js';
 import { policyOf, requireBrand } from './brands.js';
 import { accessToken } from './accounts.js';
 import { loadPost, refreshPostStatus } from './posts.js';
@@ -60,21 +61,32 @@ export async function deletePublishedPost(
       );
     }
     const plan = live.map((t) => {
+      const access = platformAccess(deps.cfg, t.platform);
       const cap = deps.adapters.get(t.platform)?.capabilities.delete;
-      return { t, cap };
+      return { t, cap, access };
     });
-    const preview = plan.map(({ t, cap }) =>
-      cap?.supported
-        ? { platform: t.platform, url: t.remote_url, will_delete: true }
-        : {
+    const preview = plan.map(({ t, cap, access }) =>
+      access.access === 'awaiting_api_approval' || access.access === 'disabled'
+        ? {
             platform: t.platform,
             will_delete: false,
             error: {
-              code: 'not_supported_by_platform',
-              message: cap ? cap.reason : `${t.platform} is disabled on this server.`,
-              ...(cap ? { doc_url: cap.docUrl } : {}),
+              code: access.access === 'disabled' ? 'platform_disabled' : 'awaiting_api_approval',
+              message: `${t.platform} cannot be called right now (${access.access}).`,
+              ...(access.issue_url ? { issue: access.issue_url } : {}),
             },
-          },
+          }
+        : cap?.supported
+          ? { platform: t.platform, url: t.remote_url, will_delete: true }
+          : {
+              platform: t.platform,
+              will_delete: false,
+              error: {
+                code: 'not_supported_by_platform',
+                message: cap ? cap.reason : `${t.platform} is disabled on this server.`,
+                ...(cap ? { doc_url: cap.docUrl } : {}),
+              },
+            },
     );
     const expected = confirmationFor(post.id);
     if (input.dry_run)
@@ -87,10 +99,25 @@ export async function deletePublishedPost(
       );
     }
 
+    // Write access first, before anything irreversible happens on a platform: RLS lets a
+    // viewer read these rows, but an UPDATE only touches rows of brands the caller may change.
+    const mine = await deps.db.query(
+      "UPDATE post_targets SET updated_at = now() WHERE brand_id = $1 AND id = ANY($2::uuid[]) AND status = 'published' RETURNING id",
+      [post.brand_id, live.map((t) => t.id)],
+    );
+    if (mine.rowCount !== live.length) {
+      throw new ToolError(
+        'forbidden',
+        `You can view ${brand.name} but not change it, so you cannot delete its posts.`,
+        'Ask a brand owner or manager.',
+      );
+    }
+
     const results: Record<string, unknown>[] = [];
-    for (const { t, cap } of plan) {
+    for (const { t, cap, access } of plan) {
       const adapter = deps.adapters.get(t.platform);
-      if (!adapter?.delete || !cap?.supported) {
+      const open = access.access === 'live' || access.access === 'development';
+      if (!open || !adapter?.delete || !cap?.supported) {
         results.push(preview.find((p) => p.platform === t.platform)!);
         continue;
       }
@@ -110,10 +137,11 @@ export async function deletePublishedPost(
           },
           t.remote_id!,
         );
-        await deps.db.query(
+        const done = await deps.db.query(
           "UPDATE post_targets SET status = 'deleted', deleted_at = $3, updated_at = now() WHERE brand_id = $1 AND id = $2",
           [t.brand_id, t.id, deps.now()],
         );
+        if (done.rowCount !== 1) throw new Error(`target ${t.id} could not be marked deleted`);
         await audit(deps.db, {
           brandId: t.brand_id,
           actor: caller.actor,

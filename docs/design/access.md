@@ -1,4 +1,4 @@
-# Platform API access and going live (#12)
+# Platform API access and going live (#46, Meta: #1)
 
 Every platform needs some kind of approval before a business app may use its API for
 client accounts: Meta App Review, the TikTok and YouTube audits, Google Business Profile

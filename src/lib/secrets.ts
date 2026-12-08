@@ -18,6 +18,18 @@ const MAX_DYNAMIC = 5000;
 
 const fixed = new Set<string>();
 const dynamic = new Set<string>();
+/** One alternation over every known value, rebuilt only when the set changes. */
+let known: RegExp | null | undefined;
+
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function knownValues(): RegExp | null {
+  if (known === undefined) {
+    // Longest first, so a value containing another is replaced whole.
+    const all = [...fixed, ...dynamic].sort((a, b) => b.length - a.length);
+    known = all.length ? new RegExp(all.map(escape).join('|'), 'g') : null;
+  }
+  return known;
+}
 
 /** Credential-shaped parameters, whatever their value: `client_secret=…`, `Bearer …`. */
 const SHAPES: RegExp[] = [
@@ -28,7 +40,10 @@ const SHAPES: RegExp[] = [
 
 /** A configured secret: kept for the life of the process. */
 export function registerSecret(value: string | undefined | null): void {
-  if (value && value.length >= MIN_LENGTH) fixed.add(value);
+  if (value && value.length >= MIN_LENGTH && !fixed.has(value)) {
+    fixed.add(value);
+    known = undefined;
+  }
 }
 
 /** A per-account token seen at runtime. */
@@ -36,12 +51,12 @@ export function registerToken(value: string | undefined | null): void {
   if (!value || value.length < MIN_LENGTH || fixed.has(value) || dynamic.has(value)) return;
   if (dynamic.size >= MAX_DYNAMIC) dynamic.delete(dynamic.values().next().value as string);
   dynamic.add(value);
+  known = undefined;
 }
 
 export function scrubSecrets(text: string): string {
-  let out = text;
-  for (const s of fixed) if (out.includes(s)) out = out.split(s).join(CENSOR);
-  for (const s of dynamic) if (out.includes(s)) out = out.split(s).join(CENSOR);
+  const re = knownValues();
+  let out = re ? text.replace(re, CENSOR) : text;
   out = out.replace(SHAPES[0]!, `$1=${CENSOR}`);
   out = out.replace(SHAPES[1]!, `$1${CENSOR}$3`);
   out = out.replace(SHAPES[2]!, `$1 ${CENSOR}`);
@@ -51,6 +66,7 @@ export function scrubSecrets(text: string): string {
 /** For tests only: forget runtime tokens (configured secrets stay). */
 export function forgetTokensForTests(): void {
   dynamic.clear();
+  known = undefined;
 }
 
 /** The password part of a connection URL, if any. */

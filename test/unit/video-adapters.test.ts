@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { LinkedInAdapter } from '../../src/adapters/linkedin.js';
 import { FB_CHUNK_BYTES, FacebookAdapter } from '../../src/adapters/meta/facebook.js';
-import { Graph } from '../../src/adapters/meta/graph.js';
+import { Graph, RUPLOAD_PART_BYTES } from '../../src/adapters/meta/graph.js';
 import { IG_PROCESSING_TIMEOUT_MS, InstagramAdapter } from '../../src/adapters/meta/instagram.js';
 import {
   AdapterError,
@@ -248,8 +248,48 @@ describe('Facebook Page video (chunked)', () => {
       next_offset: 0,
       end_offset: FB_CHUNK_BYTES,
     });
-    await expect(fb.publish(r)).rejects.toMatchObject({ kind: 'invalid' });
+    // Retryable, so the next attempt really happens and starts a new session.
+    await expect(fb.publish(r)).rejects.toMatchObject({ kind: 'retryable', code: 'meta_100' });
     expect(r.saved.upload_session_id).toBeNull();
+  });
+});
+
+describe('rupload in parts', () => {
+  it('sends a large file in 32 MiB parts with their offsets, never whole', async () => {
+    const big = 70 * 1024 * 1024;
+    const seen: Array<{ offset: string | null; size: string | null; bytes: number }> = [];
+    const g = new Graph('v26.0', async (input, init) => {
+      const h = new Headers(init?.headers);
+      expect(String(input)).toBe('https://rupload.facebook.com/video-upload/v26.0/X');
+      seen.push({
+        offset: h.get('offset'),
+        size: h.get('file_size'),
+        bytes: (init?.body as Uint8Array).length,
+      });
+      return new Response(JSON.stringify({ success: true }));
+    });
+    const reads: Array<[number, number]> = [];
+    await g.ruploadFile(
+      '/video-upload/v26.0/X',
+      'tok',
+      {
+        bytes: big,
+        readRange: async (a, b) => {
+          reads.push([a, b]);
+          return Buffer.alloc(b - a);
+        },
+      },
+      'reel',
+    );
+    const P = RUPLOAD_PART_BYTES;
+    expect(reads).toEqual([
+      [0, P],
+      [P, 2 * P],
+      [2 * P, big],
+    ]);
+    expect(seen.map((s) => s.offset)).toEqual(['0', String(P), String(2 * P)]);
+    expect(new Set(seen.map((s) => s.size))).toEqual(new Set([String(big)]));
+    expect(seen.map((s) => s.bytes)).toEqual([P, P, big - 2 * P]);
   });
 });
 
@@ -478,7 +518,7 @@ describe('LinkedIn video (multipart)', () => {
     lastByte: Math.min(SIZE, (i + 1) * PART) - 1,
   }));
 
-  function routes(state: { status: string; failPart?: number }) {
+  function routes(state: { status: string; failPart?: number; failFinalize?: boolean }) {
     return fixture([
       [
         'POST /rest/videos',
@@ -501,6 +541,10 @@ describe('LinkedIn video (multipart)', () => {
               },
             };
           }
+          if (state.failFinalize)
+            return new Response(JSON.stringify({ message: 'Upload incomplete', status: 400 }), {
+              status: 400,
+            });
           expect(c.body).toEqual({
             finalizeUploadRequest: {
               video: 'urn:li:video:V1',
@@ -565,6 +609,21 @@ describe('LinkedIn video (multipart)', () => {
     expect(
       f.calls.filter((c) => c.url.searchParams.get('action') === 'finalizeUpload'),
     ).toHaveLength(1);
+  });
+
+  it('a rejected finalize clears the upload and is retried with a new one', async () => {
+    const li = new LinkedInAdapter(
+      '202611',
+      routes({ status: 'AVAILABLE', failFinalize: true }).fetchFn,
+    );
+    const r = req({ caption: 'x', format: 'feed', title: 'Week 1' }, [video()], {
+      video_urn: 'urn:li:video:V1',
+      video_parts: parts,
+      video_etags: parts.map((_, i) => `etag-${i}`),
+      video_upload_token: 'UT',
+    });
+    await expect(li.publish(r)).rejects.toMatchObject({ kind: 'retryable' });
+    expect(r.saved).toMatchObject({ video_urn: null, video_parts: null, video_etags: null });
   });
 
   it('PROCESSING_FAILED clears the upload so a retry starts fresh', async () => {

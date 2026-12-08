@@ -2,7 +2,8 @@
  * Data deletion on request (the promise on /legal/data-deletion). Run by an agency admin
  * through the admin CLI, under RLS as that admin, so the audit log names the person.
  *
- * - forgetAccount: one connected account. Its tokens are deleted, it is disabled, and posts
+ * - forgetAccount: one connected account (for a Facebook Page, also the Instagram account
+ *   connected through it, which holds the same Page token). Its tokens are deleted, it is disabled, and posts
  *   still waiting to go out on it are cancelled. The row stays (published posts refer to it).
  * - eraseBrand: everything held for a brand. Media objects are deleted from storage first,
  *   then the brand row, which cascades to accounts, posts, targets, media, renditions,
@@ -34,11 +35,19 @@ export async function forgetAccount(
 ): Promise<{ accounts: number; cancelled_targets: number }> {
   return asActor(admin, () =>
     tx(deps.db, async (c) => {
-      const accounts = await c.query<{ id: string; brand_id: string }>(
+      const accounts = await c.query<{
+        id: string;
+        brand_id: string;
+        platform: string;
+        remote_id: string;
+      }>(
         `UPDATE accounts SET token_ciphertext = NULL, refresh_ciphertext = NULL,
            token_expires_at = NULL, refresh_expires_at = NULL, status = 'disabled',
            last_error = 'Data deleted on request', last_error_at = now(), updated_at = now()
-         WHERE platform = $1 AND remote_id = $2 RETURNING id, brand_id`,
+         WHERE (platform = $1 AND remote_id = $2)
+            -- An Instagram account connected through a Facebook Page holds that Page's token.
+            OR ($1 = 'facebook' AND platform = 'instagram' AND meta->>'page_id' = $2)
+         RETURNING id, brand_id, platform, remote_id`,
         [platform, remoteId],
       );
       if (!accounts.rowCount) {
@@ -61,7 +70,7 @@ export async function forgetAccount(
           brandId: a.brand_id,
           actor: admin,
           action: 'account.forget',
-          target: `${platform}:${remoteId}`,
+          target: `${a.platform}:${a.remote_id}`,
           result: 'ok',
           detail: { reason, cancelled_targets: cancelled.rowCount },
         });

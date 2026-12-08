@@ -4,6 +4,10 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { MockAdapter } from '../../src/adapters/mock.js';
+import type { Caller } from '../../src/context.js';
+import { ToolError } from '../../src/lib/errors.js';
+import { GATES } from '../../src/rules/access.js';
+import { deletePublishedPost } from '../../src/services/delete.js';
 import { collectDueMetrics } from '../../src/services/metrics.js';
 import { checkAccounts } from '../../src/worker/maintenance.js';
 import { Publisher } from '../../src/worker/publisher.js';
@@ -259,6 +263,57 @@ describe('delete_published_post (#17)', () => {
       confirm: `DELETE ${postId}`,
     });
     expect(none.body.error).toBe('nothing_to_delete');
+  });
+
+  it('a brand viewer cannot delete: refused before anything reaches the platform', async () => {
+    deps.clock.now = new Date(T0.getTime() + 180 * 24 * H);
+    const { postId: id } = await publishNow('Viewer cannot delete this');
+    await deps.owner.query(
+      "INSERT INTO users (email, created_by) VALUES ('viewer@example.com', 'test') ON CONFLICT DO NOTHING",
+    );
+    await deps.owner.query(
+      "INSERT INTO brand_members (brand_id, user_email, role, created_by) VALUES ($1, 'viewer@example.com', 'viewer', 'test')",
+      [brandId],
+    );
+    const viewer: Caller = {
+      actor: { id: 'claude-client-v', type: 'claude', email: 'viewer@example.com', requestId: 'v' },
+      brandAccess: 'all',
+    };
+    const before = mock.deleted.length;
+    const e = await deletePublishedPost(deps, viewer, {
+      brand: 'metrics-brand',
+      post_id: id,
+      confirm: `DELETE ${id}`,
+    }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ToolError);
+    expect((e as ToolError).code).toBe('forbidden');
+    expect(mock.deleted.length).toBe(before);
+    const p = await mcp.call('get_post', { brand: 'metrics-brand', post_id: id });
+    expect(p.body.status).toBe('published');
+  });
+
+  it('a platform waiting for API approval is not called', async () => {
+    deps.clock.now = new Date(T0.getTime() + 190 * 24 * H);
+    const { postId: id } = await publishNow('Gate closed later');
+    const gate = GATES.mock!;
+    GATES.mock = { level: () => 'awaiting_api_approval', issue: 99 };
+    const before = mock.deleted.length;
+    try {
+      const r = await mcp.call('delete_published_post', {
+        brand: 'metrics-brand',
+        post_id: id,
+        confirm: `DELETE ${id}`,
+      });
+      expect(r.error, r.text).toBe(false);
+      expect(at(r.body, 'targets', 0)).toMatchObject({
+        platform: 'mock',
+        will_delete: false,
+        error: { code: 'awaiting_api_approval' },
+      });
+      expect(mock.deleted.length).toBe(before);
+    } finally {
+      GATES.mock = gate;
+    }
   });
 
   it('returns not_supported_by_platform with a doc link where the API cannot delete', async () => {

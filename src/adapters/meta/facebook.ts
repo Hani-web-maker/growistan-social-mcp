@@ -183,9 +183,18 @@ export class FacebookAdapter implements PlatformAdapter {
             'Facebook video upload (transfer)',
           );
         } catch (err) {
-          // An expired or unknown session cannot resume: start a new one on the next attempt.
-          if (err instanceof AdapterError && err.kind === 'invalid')
+          // An expired or unknown session (or a stale offset after a lost answer) cannot
+          // resume: start a new upload on the next attempt, which must therefore happen.
+          if (err instanceof AdapterError && err.kind === 'invalid') {
             await req.saveCheckpoint({ upload_session_id: null, next_offset: 0, end_offset: 0 });
+            throw new AdapterError(
+              'retryable',
+              `${err.message} The upload starts again.`,
+              'Will retry with a new upload.',
+              undefined,
+              err.code,
+            );
+          }
           throw err;
         }
         start = Number(r.start_offset ?? end);
@@ -252,12 +261,10 @@ export class FacebookAdapter implements PlatformAdapter {
         await req.saveCheckpoint({ video_id: videoId });
       }
       if (!req.checkpoint.uploaded) {
-        await this.g.rupload(
+        await this.g.ruploadFile(
           `/video-upload/${this.g.version}/${videoId}`,
           account.token,
-          await v.load(),
-          0,
-          v.bytes,
+          v,
           'Facebook reel upload',
         );
         await req.saveCheckpoint({ uploaded: true });

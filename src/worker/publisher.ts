@@ -52,6 +52,31 @@ const PAUSE_RECHECK_MS = 60_000;
 
 class LeaseLost extends Error {}
 
+/**
+ * The irreversible call has been made (or a post exists): from here on the attempt must be
+ * finished, never started again, so the lateness rule no longer applies.
+ */
+export function committed(cp: Record<string, unknown>): boolean {
+  return Boolean(cp.publish_call_at || cp.finished_at || cp.post_id || cp.post_urn || cp.media_id);
+}
+
+/**
+ * The irreversible call was sent but its answer never arrived (a 5xx, a timeout, a lost
+ * response, or a failed target retried by hand). Sending it again could post twice, so the
+ * platform is asked first. Facebook videos are excluded: their finish call is safe to resend
+ * (finishOnce treats "already published" as success).
+ */
+export function sentButUnconfirmed(cp: Record<string, unknown>): boolean {
+  return (
+    Boolean(cp.publish_call_at) &&
+    !cp.finished_at &&
+    !cp.post_id &&
+    !cp.post_urn &&
+    !cp.media_id &&
+    !cp.video_id
+  );
+}
+
 export class Publisher {
   readonly workerId = `worker:${randomUUID().slice(0, 8)}`;
   private readonly actor: Actor = { id: 'system:publisher', type: 'system' };
@@ -164,9 +189,8 @@ export class Publisher {
     const log = this.deps.log.child({ target: t.id, platform: t.platform });
     try {
       const now = this.deps.now();
-      const underway = Object.keys(t.checkpoint).length > 0;
       if (
-        !underway &&
+        !committed(t.checkpoint) &&
         t.scheduled_at &&
         now.getTime() - t.scheduled_at.getTime() > MISSED_AFTER_MS
       ) {
@@ -229,6 +253,26 @@ export class Publisher {
         return;
       }
       const req = await this.request(t, account);
+      if (sentButUnconfirmed(req.checkpoint)) {
+        const outcome = await adapter.reconcile(req);
+        if (outcome.state === 'published') {
+          await this.finishPublished(t, account, outcome.result, req.checkpoint);
+          log.warn('an earlier attempt had published it; not sending again');
+          return;
+        }
+        if (outcome.state === 'unknown') {
+          await this.finishFailed(
+            t,
+            'needs_review',
+            'outcome_unknown',
+            `An earlier attempt may have published this. ${outcome.reason}`,
+            'Check the platform. If the post is not there, call retry_post with confirm_not_published: true.',
+          );
+          return;
+        }
+        // Definitely not live: safe to send again.
+        await req.saveCheckpoint({ publish_call_at: null });
+      }
       const result = await adapter.publish(req);
       await this.finishPublished(t, account, result, req.checkpoint);
       log.info({ url: result.url }, 'published');

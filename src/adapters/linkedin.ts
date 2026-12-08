@@ -263,8 +263,16 @@ export class LinkedInAdapter implements PlatformAdapter {
       if (!res.ok) {
         const err = this.fail(res.status, await readJson(res), 'LinkedIn video finalize');
         // A broken multipart upload cannot be resumed: start a new upload next attempt.
-        if (err.kind === 'invalid')
+        if (err.kind === 'invalid') {
           await req.saveCheckpoint({ video_urn: null, video_parts: null, video_etags: null });
+          throw new AdapterError(
+            'retryable',
+            `${err.message} The upload starts again.`,
+            'Will retry with a new upload.',
+            undefined,
+            err.code,
+          );
+        }
         throw err;
       }
       await req.saveCheckpoint({ video_finalized: new Date().toISOString() });

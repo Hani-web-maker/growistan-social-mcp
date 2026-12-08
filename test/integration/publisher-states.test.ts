@@ -19,7 +19,7 @@ import { ToolError } from '../../src/lib/errors.js';
 import { GATES } from '../../src/rules/access.js';
 import { setPolicy, upsertBrand } from '../../src/services/brands.js';
 import { importMedia } from '../../src/services/media.js';
-import { createPost, getPost } from '../../src/services/posts.js';
+import { createPost, getPost, retryTarget } from '../../src/services/posts.js';
 import { Publisher } from '../../src/worker/publisher.js';
 import { RenditionWorker } from '../../src/worker/renditions.js';
 import { claude, human, makeDeps, seedAccount, type TestDeps } from '../helpers.js';
@@ -288,6 +288,109 @@ describe('what the adapter receives', () => {
       lease_owner: 'other-worker',
       attempts: 0,
     });
+  });
+});
+
+describe('a publish call that was sent but never answered', () => {
+  /** The target as a retry finds it: due now, the marker saved, no post id. */
+  async function sentEarlier(postId: string, extra: Record<string, unknown> = {}) {
+    await deps.owner.query(
+      `UPDATE post_targets SET status = 'retry_wait', next_attempt_at = $2, attempts = 1,
+         checkpoint = $3 WHERE post_id = $1`,
+      [
+        postId,
+        deps.clock.now,
+        JSON.stringify({ publish_call_at: '2026-12-07T08:58:00Z', ...extra }),
+      ],
+    );
+  }
+
+  it('asks the platform first and does not post again when it is already live', async () => {
+    const p = await post(await brand());
+    await sentEarlier(p);
+    let published = 0;
+    script.onPublish = async () => {
+      published += 1;
+      return { remoteId: 'DUP' };
+    };
+    script.onReconcile = async () => ({ state: 'published', result: { remoteId: 'FIRST' } });
+    await new Publisher(deps.worker, noAlert).tick();
+    expect(published).toBe(0);
+    expect(await target(p)).toMatchObject({ status: 'published' });
+    const r = await deps.owner.query('SELECT remote_id FROM post_targets WHERE post_id = $1', [p]);
+    expect(r.rows[0].remote_id).toBe('FIRST');
+  });
+
+  it('sends again only when the platform says it is not there, with the marker cleared first', async () => {
+    const p = await post(await brand());
+    await sentEarlier(p);
+    let markerAtPublish: unknown = 'unset';
+    script.onReconcile = async () => ({ state: 'not_published' });
+    script.onPublish = async (req) => {
+      markerAtPublish = req.checkpoint.publish_call_at;
+      return { remoteId: 'ONCE' };
+    };
+    await new Publisher(deps.worker, noAlert).tick();
+    expect(markerAtPublish).toBeNull();
+    expect(await target(p)).toMatchObject({ status: 'published' });
+  });
+
+  it('cannot tell: needs a human, nothing is sent', async () => {
+    const p = await post(await brand());
+    await sentEarlier(p);
+    let published = 0;
+    script.onPublish = async () => {
+      published += 1;
+      return { remoteId: 'DUP' };
+    };
+    script.onReconcile = async () => ({ state: 'unknown', reason: 'Not found yet.' });
+    await new Publisher(deps.worker, noAlert).tick();
+    expect(published).toBe(0);
+    expect(await target(p)).toMatchObject({
+      status: 'needs_review',
+      error_code: 'outcome_unknown',
+    });
+  });
+
+  it('a failed target retried by hand is checked the same way', async () => {
+    const slug = await brand();
+    const p = await post(slug);
+    await deps.owner.query(
+      `UPDATE post_targets SET status = 'failed', checkpoint = $2 WHERE post_id = $1`,
+      [p, JSON.stringify({ publish_call_at: '2026-12-07T08:58:00Z' })],
+    );
+    const t = await deps.owner.query<{ id: string }>(
+      'SELECT id FROM post_targets WHERE post_id = $1',
+      [p],
+    );
+    await retryTarget(deps, claude, t.rows[0]!.id);
+    let reconciled = 0;
+    script.onReconcile = async () => {
+      reconciled += 1;
+      return { state: 'published', result: { remoteId: 'FIRST' } };
+    };
+    await new Publisher(deps.worker, noAlert).tick();
+    expect(reconciled).toBe(1);
+    expect(await target(p)).toMatchObject({ status: 'published' });
+  });
+
+  it('a partial upload does not escape the 6-hour rule; a sent publish does', async () => {
+    const late = new Date(deps.clock.now.getTime() - 3 * 86_400_000);
+    const partial = await post(await brand());
+    const sent = await post(await brand());
+    for (const [id, cp] of [
+      [partial, { photo_ids: ['P1', 'P2'] }],
+      [sent, { publish_call_at: late.toISOString() }],
+    ] as const)
+      await deps.owner.query(
+        `UPDATE post_targets SET status = 'scheduled', scheduled_at = $2, next_attempt_at = $2,
+           checkpoint = $3 WHERE post_id = $1`,
+        [id, late, JSON.stringify(cp)],
+      );
+    script.onReconcile = async () => ({ state: 'published', result: { remoteId: 'R' } });
+    await new Publisher(deps.worker, noAlert).tick();
+    expect(await target(partial)).toMatchObject({ status: 'missed' });
+    expect(await target(sent)).toMatchObject({ status: 'published' });
   });
 });
 

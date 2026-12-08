@@ -60,6 +60,9 @@ export function graphError(
   );
 }
 
+/** Part size for rupload uploads: bounds memory per upload. */
+export const RUPLOAD_PART_BYTES = 32 * 1024 * 1024;
+
 export class Graph {
   constructor(
     readonly version: string,
@@ -131,6 +134,23 @@ export class Graph {
    * Reels and Instagram resumable video containers. `offset` + `file_size` headers say where
    * this body starts in the file, so an interrupted upload is resent from the same session.
    */
+  /**
+   * Send a whole file to rupload in parts read one at a time (never the whole video in
+   * memory). Each part carries its byte offset; Meta's Reels guide resumes an interrupted
+   * upload the same way, by sending from the offset again.
+   */
+  async ruploadFile(
+    path: string,
+    token: string,
+    file: { bytes: number; readRange(start: number, end: number): Promise<Buffer> },
+    what: string,
+  ): Promise<void> {
+    for (let start = 0; start < file.bytes; start += RUPLOAD_PART_BYTES) {
+      const end = Math.min(file.bytes, start + RUPLOAD_PART_BYTES);
+      await this.rupload(path, token, await file.readRange(start, end), start, file.bytes, what);
+    }
+  }
+
   async rupload(
     path: string,
     token: string,

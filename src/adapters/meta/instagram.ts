@@ -80,12 +80,10 @@ export class InstagramAdapter implements PlatformAdapter {
       if (req.checkpoint.container_ready === false) {
         // A resumable Reel container: send the bytes (again from 0 after a crash).
         const v = media[0]!;
-        await this.g.rupload(
+        await this.g.ruploadFile(
           `/ig-api-upload/${this.g.version}/${containerId}`,
           account.token,
-          await v.load(),
-          0,
-          v.bytes,
+          v,
           'Instagram reel upload',
         );
         await req.saveCheckpoint({ container_ready: true });

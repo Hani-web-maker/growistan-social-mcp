@@ -79,6 +79,32 @@ describe('forgetAccount', () => {
   });
 });
 
+describe('forgetAccount for a Facebook Page', () => {
+  it('also forgets the Instagram account connected through it (same Page token)', async () => {
+    const id = await brand('forget-page');
+    await seedAccount(deps, id, 'facebook', 'PAGE77');
+    const ig = await seedAccount(deps, id, 'instagram', 'IG77');
+    await deps.owner.query(`UPDATE accounts SET meta = '{"page_id":"PAGE77"}' WHERE id = $1`, [ig]);
+    await seedAccount(deps, id, 'instagram', 'IG78'); // another account: untouched
+    const r = await forgetAccount(deps, ADMIN, 'facebook', 'PAGE77', 'asked');
+    expect(r.accounts).toBe(2);
+    const rows = await deps.owner.query<{ remote_id: string; token_ciphertext: string | null }>(
+      'SELECT remote_id, token_ciphertext FROM accounts WHERE brand_id = $1 ORDER BY remote_id',
+      [id],
+    );
+    expect(rows.rows.map((x) => [x.remote_id, x.token_ciphertext === null])).toEqual([
+      ['IG77', true],
+      ['IG78', false],
+      ['PAGE77', true],
+    ]);
+    const log = await deps.owner.query(
+      "SELECT target FROM audit_log WHERE action = 'account.forget' AND brand_id = $1 ORDER BY target",
+      [id],
+    );
+    expect(log.rows.map((x) => x.target)).toEqual(['facebook:PAGE77', 'instagram:IG77']);
+  });
+});
+
 describe('eraseBrand', () => {
   it('needs the exact confirmation, an admin, and a brand that exists', async () => {
     const id = await brand('keep-me');
