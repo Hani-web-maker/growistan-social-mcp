@@ -47,9 +47,6 @@ function req(
     content,
     media,
     attemptStartedAt: new Date(),
-    sleep: async () => {
-      throw new Error('adapters must never sleep-wait');
-    },
     checkpoint: saved,
     saveCheckpoint: async (p) => {
       Object.assign(saved, p);

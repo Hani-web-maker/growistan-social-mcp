@@ -61,7 +61,6 @@ export interface PublishRequest {
   checkpoint: Record<string, unknown>;
   saveCheckpoint: (patch: Record<string, unknown>) => Promise<void>;
   attemptStartedAt: Date;
-  sleep: (ms: number) => Promise<void>;
 }
 
 export interface PublishResult {

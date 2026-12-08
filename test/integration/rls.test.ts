@@ -513,11 +513,7 @@ describe('worker and link scopes', () => {
       "UPDATE post_targets SET status = 'scheduled', next_attempt_at = now() - interval '1 minute', scheduled_at = now()",
     );
     deps.clock.now = new Date();
-    await new Publisher(
-      deps.worker,
-      async () => undefined,
-      async () => undefined,
-    ).tick();
+    await new Publisher(deps.worker, async () => undefined).tick();
     const r = await deps.owner.query<{ brand_id: string; status: string }>(
       'SELECT brand_id, status FROM post_targets ORDER BY brand_id',
     );

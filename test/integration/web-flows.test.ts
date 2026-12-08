@@ -135,6 +135,20 @@ describe('Google sign-in', () => {
     );
   });
 
+  it('refuses a sign-in whose ID token has no email (or no ID token at all)', async () => {
+    let state = await start();
+    handler = () =>
+      json({ access_token: 'g-at', expires_in: 3600, id_token: idToken({ email_verified: true }) });
+    let r = await request(app).get(`/auth/google/callback?state=${state}&code=abc`);
+    expect(r.status).toBe(403);
+    expect(r.text).toContain('Unknown account');
+    state = await start();
+    handler = () => json({ access_token: 'g-at', expires_in: 3600 });
+    r = await request(app).get(`/auth/google/callback?state=${state}&code=abc`);
+    expect([403, 502]).toContain(r.status);
+    expect(r.headers['set-cookie']).toBeUndefined();
+  });
+
   it('reports a Google error without leaking details', async () => {
     const state = await start();
     handler = () => json({ error: 'invalid_grant' }, 400);
@@ -436,5 +450,19 @@ describe('misc pages', () => {
     expect((await request(app).get('/mock/abc')).text).toContain('Mock post abc');
     const r = await request(app).get('/health');
     expect(r.headers['x-request-id']).toBeTruthy();
+  });
+});
+
+describe('Google sign-in not configured', () => {
+  it('fails closed with a 500 and no redirect', async () => {
+    const d = await makeDeps({ env: { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' } });
+    try {
+      const r = await request(createApp(d).app).get('/auth/google/start');
+      expect(r.status).toBe(500);
+      expect(r.headers.location).toBeUndefined();
+      expect(r.text).not.toMatch(/GOOGLE_CLIENT/);
+    } finally {
+      await d.close();
+    }
   });
 });

@@ -418,6 +418,7 @@ export async function queueVideoRendition(
 
 /** Raised while a video rendition is still being made: callers retry later. */
 export class RenditionPending extends ToolError {
+  declare readonly fix: string;
   constructor(platform: string) {
     super(
       'media_processing',

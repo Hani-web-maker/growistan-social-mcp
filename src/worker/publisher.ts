@@ -58,8 +58,6 @@ export class Publisher {
   constructor(
     private readonly deps: Deps,
     private readonly alert: Alerter,
-    private readonly sleep: (ms: number) => Promise<void> = (ms) =>
-      new Promise((r) => setTimeout(r, ms)),
   ) {}
 
   /** One scheduling pass. Returns how many targets were handled. */
@@ -100,13 +98,7 @@ export class Publisher {
         r = await ensureRendition(this.deps, m, t.platform, variant);
       } catch (err) {
         if (err instanceof RenditionPending)
-          throw new AdapterError(
-            'defer',
-            err.message,
-            err.fix ?? '',
-            RENDITION_RECHECK_MS,
-            err.code,
-          );
+          throw new AdapterError('defer', err.message, err.fix, RENDITION_RECHECK_MS, err.code);
         throw err;
       }
       const key = r.storage_key;
@@ -152,7 +144,6 @@ export class Publisher {
       media: items,
       checkpoint,
       attemptStartedAt: t.attempt_started_at ?? this.deps.now(),
-      sleep: this.sleep,
       saveCheckpoint: async (patch) => {
         Object.assign(checkpoint, patch);
         await this.update(t, 'checkpoint = checkpoint || $3::jsonb, lease_until = $4', [

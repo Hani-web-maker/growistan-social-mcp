@@ -32,7 +32,6 @@ function req(
       readRange: async (a: number, b: number) => Buffer.from(`img${i}`).subarray(a, b),
     })),
     attemptStartedAt: new Date('2026-12-08T05:00:00Z'),
-    sleep: async () => undefined,
     ...over,
     checkpoint: saved,
     saveCheckpoint: async (p) => {

@@ -1,5 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
+const FULL = { lines: 100, branches: 100, functions: 100, statements: 100 };
+
 export default defineConfig({
   test: {
     projects: [
@@ -33,9 +35,16 @@ export default defineConfig({
         'src/db/migrate-cli.ts',
       ],
       reporter: ['text-summary', 'json-summary', 'lcov'],
+      // #24: 90% overall; 100% on policy, auth, RLS scoping and the publish state machine.
       thresholds: {
-        lines: 85,
-        'src/policy/**': { lines: 100, branches: 100, functions: 100, statements: 100 },
+        lines: 90,
+        statements: 90,
+        'src/policy/**': FULL,
+        'src/auth/**': FULL,
+        'src/http/auth-routes.ts': FULL,
+        'src/db/scope.ts': FULL,
+        'src/domain.ts': FULL,
+        'src/worker/publisher.ts': FULL,
       },
     },
   },

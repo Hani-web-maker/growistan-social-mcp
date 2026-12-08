@@ -266,8 +266,8 @@ describe('worker', () => {
       base({ brand: b, media_ids: [], when: { type: 'at', local: '2026-12-07T14:05' } }),
     );
     deps.clock.now = new Date('2026-12-07T09:06:00Z');
-    const w1 = new Publisher(deps.worker, noAlert, async () => undefined);
-    const w2 = new Publisher(deps.worker, noAlert, async () => undefined);
+    const w1 = new Publisher(deps.worker, noAlert);
+    const w2 = new Publisher(deps.worker, noAlert);
     const before = deps.mock.published.length;
     await Promise.all([w1.tick(), w2.tick(), w1.tick(), w2.tick()]);
     expect(deps.mock.published.length - before).toBe(1);
@@ -283,7 +283,7 @@ describe('worker', () => {
       claude,
       base({ brand: b, caption: 'boom #fail', when: { type: 'now' } }),
     );
-    const w = new Publisher(deps.worker, noAlert, async () => undefined);
+    const w = new Publisher(deps.worker, noAlert);
     const times: string[] = [];
     for (const wait of [0, 2, 10, 30]) {
       deps.clock.now = new Date(deps.clock.now.getTime() + wait * 60_000);
