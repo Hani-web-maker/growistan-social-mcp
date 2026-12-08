@@ -30,6 +30,11 @@ docker run -d --name gsm-pg -e POSTGRES_PASSWORD=test -e POSTGRES_DB=gsm_test -p
 pnpm typecheck && pnpm lint && pnpm coverage
 ```
 
+Tests migrate a fresh schema as the owner and then run everything as the restricted
+`gsm_app` / `gsm_worker` roles, so row-level security is always on. To run the server
+locally, migrate first (`MIGRATE_DATABASE_URL=<owner url> pnpm build && pnpm migrate`)
+and point `DATABASE_URL` at `postgres://gsm_app:<password>@…`.
+
 Tests never call real platform APIs: adapters are tested against recorded response shapes,
 the OAuth flow and every tool run end to end through the official MCP client.
 

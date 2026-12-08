@@ -3,18 +3,22 @@
 # Secrets live only in .env on the server (never in git).
 name: growistan-social
 
+x-env: &env
+  REDIS_URL: redis://redis:6379
+  S3_ENDPOINT: http://garage:3900
+  S3_FORCE_PATH_STYLE: 'true'
+
 x-app: &app
   build: .
   image: growistan-social-mcp:latest
   restart: unless-stopped
   env_file: .env
   environment:
-    DATABASE_URL: postgres://growistan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/growistan
-    REDIS_URL: redis://redis:6379
-    S3_ENDPOINT: http://garage:3900
-    S3_FORCE_PATH_STYLE: 'true'
+    <<: *env
+    # Runtime role: no superuser, no BYPASSRLS, owns no table (see docs/design/rls.md).
+    DATABASE_URL: postgres://gsm_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}@postgres:5432/growistan
   depends_on:
-    postgres: { condition: service_healthy }
+    migrate: { condition: service_completed_successfully }
     redis: { condition: service_healthy }
     garage: { condition: service_started }
   logging: &logging
@@ -22,6 +26,23 @@ x-app: &app
     options: { max-size: '20m', max-file: '5' }
 
 services:
+  # One-shot: schema migrations + runtime role passwords + admin sync, as the database owner.
+  # The long-running app and worker never receive the owner's password.
+  migrate:
+    image: growistan-social-mcp:latest
+    build: .
+    restart: 'no'
+    env_file: .env
+    command: ['node', 'dist/db/migrate-cli.js']
+    environment:
+      MIGRATE_DATABASE_URL: postgres://growistan:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/growistan
+      DATABASE_URL: postgres://gsm_app:${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env}@postgres:5432/growistan
+      WORKER_DATABASE_URL: postgres://gsm_worker:${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env}@postgres:5432/growistan
+    healthcheck: { disable: true }
+    depends_on:
+      postgres: { condition: service_healthy }
+    logging: *logging
+
   app:
     <<: *app
     command: ['node', 'dist/main.js']
@@ -30,6 +51,9 @@ services:
   worker:
     <<: *app
     command: ['node', 'dist/worker-main.js']
+    environment:
+      <<: *env
+      DATABASE_URL: postgres://gsm_worker:${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env}@postgres:5432/growistan
     healthcheck: { disable: true }
     stop_grace_period: 70s
 

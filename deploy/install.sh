@@ -37,6 +37,8 @@ say "Secrets (.env, mode 600; generated values are never printed)"
 chmod 600 .env
 env_set NODE_ENV production
 env_set POSTGRES_PASSWORD "$(rand_hex 24)"
+env_set APP_DB_PASSWORD "$(rand_hex 24)"
+env_set WORKER_DB_PASSWORD "$(rand_hex 24)"
 env_set GARAGE_RPC_SECRET "$(rand_hex 32)"
 env_set GARAGE_ADMIN_TOKEN "$(rand_hex 32)"
 env_set ENCRYPTION_KEYS "k1:$(rand_b64 32)"
