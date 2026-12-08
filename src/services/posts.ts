@@ -54,9 +54,10 @@ export const PerPlatformSchema = z
   })
   .strict();
 
-export const PostSpecSchema = z.object({
-  caption: z.string().max(70_000).default(''),
-  media_ids: z.array(z.string().uuid()).max(20).default([]),
+/** Post fields without defaults: also the shape of a partial update (update_post). */
+const postFields = {
+  caption: z.string().max(70_000),
+  media_ids: z.array(z.string().uuid()).max(20),
   targets: z
     .array(z.string().min(1).max(100))
     .min(1)
@@ -64,11 +65,22 @@ export const PostSpecSchema = z.object({
     .describe(
       'Platform names ("facebook", "instagram", "linkedin") or account_ids from list_accounts.',
     ),
-  per_platform: z.record(z.string(), PerPlatformSchema).default({}),
-  link: z.string().url().max(2000).optional(),
-  first_comment: z.string().max(8000).optional(),
-  alt_text: z.string().max(1000).optional(),
-  when: WhenSchema.default({ type: 'draft' }),
+  per_platform: z.record(z.string(), PerPlatformSchema),
+  link: z.string().url().max(2000),
+  first_comment: z.string().max(8000),
+  alt_text: z.string().max(1000),
+  when: WhenSchema,
+};
+
+export const PostSpecSchema = z.object({
+  ...postFields,
+  caption: postFields.caption.default(''),
+  media_ids: postFields.media_ids.default([]),
+  per_platform: postFields.per_platform.default({}),
+  link: postFields.link.optional(),
+  first_comment: postFields.first_comment.optional(),
+  alt_text: postFields.alt_text.optional(),
+  when: postFields.when.default({ type: 'draft' }),
 });
 export type PostSpec = z.infer<typeof PostSpecSchema>;
 
@@ -418,7 +430,7 @@ export async function postView(
   };
 }
 
-async function loadPost(
+export async function loadPost(
   deps: Deps,
   c: pg.PoolClient | Deps['db'],
   brandIds: Caller['brandAccess'],
@@ -731,11 +743,18 @@ const EDITABLE: TargetStatus[] = [
   'cancelled',
 ];
 
-export const UpdatePostInput = PostSpecSchema.partial().extend({
-  post_id: z.string().uuid(),
-  idempotency_key: z.string().min(8).max(200).optional(),
-  dry_run: z.boolean().optional(),
-});
+/**
+ * Only the fields given change. (Not `PostSpecSchema.partial()`: in zod 4 the defaults would
+ * still fill omitted fields, so editing the caption would empty the media and make a draft.)
+ */
+export const UpdatePostInput = z
+  .object(postFields)
+  .partial()
+  .extend({
+    post_id: z.string().uuid(),
+    idempotency_key: z.string().min(8).max(200).optional(),
+    dry_run: z.boolean().optional(),
+  });
 
 export async function updatePost(
   deps: Deps,

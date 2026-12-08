@@ -6,7 +6,7 @@ import { audit, findBrand, getGlobalKill, listBrands, one, type BrandRow } from 
 import { ToolError } from '../lib/errors.js';
 import { assertTimeZone, SlotSchema } from '../lib/time.js';
 import { diffPolicy, effectiveAutonomy } from '../policy/engine.js';
-import { DEFAULT_POLICY, PolicySchema, type Policy } from '../policy/schema.js';
+import { DEFAULT_POLICY, PolicyPatchSchema, PolicySchema, type Policy } from '../policy/schema.js';
 import { createApproval } from './approvals.js';
 
 const hex = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'colour must be #RRGGBB');
@@ -63,9 +63,9 @@ export const UpsertBrandInput = z.object({
     .max(50)
     .optional()
     .describe('Local posting times; days 1=Mon … 7=Sun.'),
-  policy: PolicySchema.partial()
-    .optional()
-    .describe('Initial policy when creating. Loosening beyond defaults needs human approval.'),
+  policy: PolicyPatchSchema.optional().describe(
+    'Initial policy when creating. Loosening beyond defaults needs human approval.',
+  ),
   idempotency_key: z.string().min(8).max(200).optional(),
   dry_run: z.boolean().optional(),
 });

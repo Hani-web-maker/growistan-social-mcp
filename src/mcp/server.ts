@@ -15,8 +15,10 @@ import {
 import { asActor } from '../db/scope.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
+import { deletePublishedPost } from '../services/delete.js';
+import { getPostMetrics } from '../services/metrics.js';
 import { formatLocal } from '../lib/time.js';
-import { PolicySchema } from '../policy/schema.js';
+import { PolicyPatchSchema } from '../policy/schema.js';
 import { compactRules, RULES, RULES_VERSION } from '../rules/platforms.js';
 import { createConnectLink, listAccountsView } from '../services/accounts.js';
 import {
@@ -289,6 +291,33 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
   );
 
   tool(
+    'delete_published_post',
+    'Remove a published post from the platforms (all, or the listed ones). Gated: the brand policy must allow it (can_delete, off by default), and you must pass confirm exactly as "DELETE <post_id>" after the user has agreed. Platforms that cannot delete through their API return not_supported_by_platform with a doc link. dry_run shows what would happen.',
+    z.object({
+      brand: brandArg,
+      post_id: z.string().uuid(),
+      platforms: z.array(z.string().min(1).max(40)).max(20).optional(),
+      confirm: z
+        .string()
+        .max(60)
+        .optional()
+        .describe('Exactly "DELETE <post_id>", typed after the user confirmed.'),
+      reason: z.string().max(500).optional(),
+      dry_run: z.boolean().optional(),
+    }),
+    { destructive: true, idempotent: true },
+    (a) => deletePublishedPost(deps, caller, a),
+  );
+
+  tool(
+    'get_metrics',
+    'Performance of a published post per platform: readings taken 1 hour, 24 hours and 7 days after it went live (views, reach, reactions, comments, shares, saves, clicks where the platform reports them, plus the raw platform metrics). live:true also reads the current numbers now. Platforms without an analytics API say not_supported_by_platform with a doc link.',
+    z.object({ post_id: z.string().uuid(), live: z.boolean().optional() }),
+    { readOnly: true },
+    (a) => getPostMetrics(deps, caller, a),
+  );
+
+  tool(
     'retry_post',
     'Retry one failed, missed or needs_review target (target_id from get_post) now. For needs_review you must first check the platform and pass confirm_not_published: true.',
     z.object({
@@ -334,7 +363,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Change brand policy fields. Tightening (fewer posts, more banned words, less autonomy) applies at once. Loosening (more autonomy, higher caps, can_delete…) is NOT applied: it returns an approval_url for a human.',
     z.object({
       brand: brandArg,
-      policy: PolicySchema.partial(),
+      policy: PolicyPatchSchema,
       dry_run: z.boolean().optional(),
       idempotency_key: idem,
     }),
