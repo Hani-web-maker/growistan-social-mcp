@@ -7,36 +7,7 @@ import { InstagramAdapter } from '../../src/adapters/meta/instagram.js';
 import { MockAdapter } from '../../src/adapters/mock.js';
 import { AdapterError, httpKind, sameText, type PublishRequest } from '../../src/adapters/types.js';
 
-interface Call {
-  method: string;
-  url: URL;
-  body: Record<string, unknown>;
-}
-type Route = (c: Call) => unknown;
-
-function fixture(routes: Array<[string, Route]>) {
-  const calls: Call[] = [];
-  const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(String(input));
-    const method = init?.method ?? 'GET';
-    let body: Record<string, unknown> = {};
-    if (init?.body instanceof URLSearchParams) body = Object.fromEntries(init.body);
-    else if (init?.body instanceof FormData)
-      body = Object.fromEntries(
-        [...init.body.entries()].map(([k, v]) => [k, typeof v === 'string' ? v : '<file>']),
-      );
-    else if (typeof init?.body === 'string')
-      body = JSON.parse(init.body) as Record<string, unknown>;
-    const c = { method, url, body };
-    calls.push(c);
-    const key = `${method} ${url.pathname.replace(/^\/v\d+\.\d+/, '')}`;
-    const r = routes.find(([k]) => k === key);
-    if (!r) throw new Error(`unexpected ${key}`);
-    const out = r[1](c);
-    return out instanceof Response ? out : new Response(JSON.stringify(out), { status: 200 });
-  };
-  return { calls, fetchFn };
-}
+import { fixture, type Route } from '../fake-fetch.js';
 
 const err = (code: number, status = 400, message = 'boom') =>
   new Response(JSON.stringify({ error: { code, message } }), { status });
@@ -51,11 +22,14 @@ function req(
     content: { caption: 'Hello world #growth' },
     media: Array.from({ length: images }, (_, i) => ({
       mediaId: `m${i}`,
+      kind: 'image' as const,
       url: `https://media.test/m${i}.jpg`,
       mime: 'image/jpeg',
       width: 1080,
       height: 1080,
+      bytes: 4,
       load: async () => Buffer.from(`img${i}`),
+      readRange: async (a: number, b: number) => Buffer.from(`img${i}`).subarray(a, b),
     })),
     attemptStartedAt: new Date('2026-12-08T05:00:00Z'),
     sleep: async () => undefined,
@@ -282,9 +256,18 @@ describe('InstagramAdapter', () => {
       { content: { caption: 'Hello world #growth', alt_text: 'A photo', first_comment: '#more' } },
       2,
     );
-    const out = await new InstagramAdapter(new Graph('v26.0', f.fetchFn)).publish(r);
+    const ig = new InstagramAdapter(new Graph('v26.0', f.fetchFn));
+    // First visit: the parent container is still processing → defer (no blocking wait).
+    const first = await ig.publish(r).catch((e: unknown) => e);
+    expect(first).toMatchObject({ kind: 'defer', code: 'media_processing' });
+    expect(r.saved.container_id).toBe('PARENT');
+    // The worker comes back later with the saved checkpoint and finishes.
+    const out = await ig.publish(r);
     expect(out).toEqual({ remoteId: 'IGM', url: 'https://instagram.com/p/x' });
-    expect(polls).toBe(2);
+    expect(polls).toBe(3);
+    expect(
+      f.calls.filter((c) => c.method === 'POST' && c.url.pathname.endsWith('/R1/media')),
+    ).toHaveLength(3);
     expect(r.saved).toMatchObject({
       container_id: 'PARENT',
       media_id: 'IGM',

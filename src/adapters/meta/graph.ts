@@ -107,6 +107,72 @@ export class Graph {
     return json;
   }
 
+  /** POST to graph-video.facebook.com (chunked video uploads go to this host). */
+  async postVideo(
+    path: string,
+    token: string,
+    params: Record<string, string> | FormData,
+    what: string,
+  ): Promise<Record<string, unknown>> {
+    const body = params instanceof FormData ? params : new URLSearchParams(params);
+    const res = await call(
+      this.fetchFn,
+      `https://graph-video.facebook.com/${this.version}${path}`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body },
+      what,
+    );
+    const json = await readJson(res);
+    if (!res.ok || json.error) throw graphError(res.status, json, what);
+    return json;
+  }
+
+  /**
+   * Upload bytes to Meta's resumable upload host (rupload.facebook.com), used by Facebook
+   * Reels and Instagram resumable video containers. `offset` + `file_size` headers say where
+   * this body starts in the file, so an interrupted upload is resent from the same session.
+   */
+  async rupload(
+    path: string,
+    token: string,
+    body: Buffer,
+    offset: number,
+    fileSize: number,
+    what: string,
+  ): Promise<Record<string, unknown>> {
+    const res = await call(
+      this.fetchFn,
+      `https://rupload.facebook.com${path}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `OAuth ${token}`,
+          offset: String(offset),
+          file_size: String(fileSize),
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(body),
+        signal: AbortSignal.timeout(15 * 60_000),
+      },
+      what,
+    );
+    const json = await readJson(res);
+    // rupload reports failures as { debug_info: { retriable, type, message } }.
+    const dbg = json.debug_info as { retriable?: boolean; message?: string } | undefined;
+    if (dbg) {
+      throw new AdapterError(
+        dbg.retriable ? 'retryable' : 'invalid',
+        `${what}: ${dbg.message ?? 'upload failed'}`,
+        dbg.retriable
+          ? 'Will retry the upload automatically.'
+          : 'Meta rejected the video file. Re-export it as MP4 (H.264/AAC) and post again.',
+        undefined,
+        'meta_upload',
+      );
+    }
+    if (!res.ok || json.error) throw graphError(res.status, json, what);
+    return json;
+  }
+
   async delete(path: string, token: string, what: string): Promise<void> {
     const res = await call(
       this.fetchFn,

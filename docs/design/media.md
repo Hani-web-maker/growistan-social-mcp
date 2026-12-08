@@ -9,5 +9,5 @@ Code: `src/services/media.ts`, `src/media/*`.
 - Renditions per platform with sharp: rotate by EXIF, strip metadata, attention-based crop into
   the platform's aspect range, resize within limits, JPEG; stored in the public bucket under a
   random UUID key (served by Garage website mode at `media.growistan.com`, immutable caching).
-- URL import uses the SSRF guard (see security.md). Video probe via ffprobe; video publishing is
-  a hardening issue (validated and refused with a clear message today).
+- URL import uses the SSRF guard (see security.md). Videos: probed with the sandboxed ffprobe at
+  import; converted per platform format by the worker (see [video.md](video.md)).

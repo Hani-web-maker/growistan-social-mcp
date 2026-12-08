@@ -1,6 +1,8 @@
 import {
   AdapterError,
+  elapsedSince,
   sameText,
+  type AdapterCapabilities,
   type HealthResult,
   type PlatformAdapter,
   type PublishAccount,
@@ -11,13 +13,38 @@ import {
 import { graphError, type Graph } from './graph.js';
 
 /**
- * Facebook Pages: text, link, single photo and multi-photo posts, plus a first comment.
- * Uses the Page access token. Photos are uploaded as files (no dependency on our public URL).
+ * Facebook Pages: text, link, single photo and multi-photo posts, Page videos and Reels, plus a
+ * first comment. Uses the Page access token. Photos are uploaded as files (no dependency on our
+ * public URL); videos are uploaded in chunks (feed) or through the resumable upload host (Reels).
  * Docs: https://developers.facebook.com/docs/pages-api/posts
  *       https://developers.facebook.com/docs/graph-api/reference/page/photos/
+ *       https://developers.facebook.com/docs/video-api/guides/publishing
+ *       https://developers.facebook.com/docs/video-api/guides/reels-publishing
  */
+
+/** Chunk size for Page video uploads (Meta returns the next range; this caps what we ask for). */
+export const FB_CHUNK_BYTES = 8 * 1024 * 1024;
+/** How long Meta may take to process a video before we give up and ask a human. */
+export const FB_PROCESSING_TIMEOUT_MS = 2 * 3_600_000;
+/** Delay between processing checks (each check is one worker visit, never a blocking loop). */
+export const FB_PROCESSING_RECHECK_MS = 30_000;
+
+interface VideoState {
+  status: string;
+  failed: boolean;
+  error: string | undefined;
+  /** The finish call landed (publishing started or done). */
+  finished: boolean;
+  /** Processed and visible. */
+  live: boolean;
+}
+
 export class FacebookAdapter implements PlatformAdapter {
   readonly platform = 'facebook';
+  readonly capabilities: AdapterCapabilities = {
+    delete: { supported: true },
+    metrics: { supported: true },
+  };
 
   constructor(private readonly g: Graph) {}
 
@@ -26,6 +53,9 @@ export class FacebookAdapter implements PlatformAdapter {
     const cp = req.checkpoint;
     let postId = typeof cp.post_id === 'string' ? cp.post_id : undefined;
 
+    if (!postId && media[0]?.kind === 'video') {
+      return content.format === 'reel' ? this.publishReel(req) : this.publishVideo(req);
+    }
     if (!postId) {
       if (media.length === 0) {
         if (!content.caption && !content.link)
@@ -92,6 +122,227 @@ export class FacebookAdapter implements PlatformAdapter {
     return this.finish(req, postId);
   }
 
+  /**
+   * Page video, chunked: start → transfer (one chunk per call, offsets checkpointed so a retry
+   * resumes where it stopped) → finish (the irreversible call) → processing checks via defer.
+   */
+  // VERIFY: Page video chunked upload is upload_phase start/transfer/finish on graph-video.facebook.com with upload_session_id, start_offset/end_offset and video_file_chunk (developers.facebook.com/docs/video-api/guides/publishing).
+  private async publishVideo(req: PublishRequest): Promise<PublishResult> {
+    const { account, content } = req;
+    const v = req.media[0]!;
+    const cp = req.checkpoint;
+    if (!cp.finished_at) {
+      let session = typeof cp.upload_session_id === 'string' ? cp.upload_session_id : undefined;
+      let start = typeof cp.next_offset === 'number' ? cp.next_offset : 0;
+      let end = typeof cp.end_offset === 'number' ? cp.end_offset : 0;
+      if (!session) {
+        const r = await this.g.postVideo(
+          `/${account.remoteId}/videos`,
+          account.token,
+          { upload_phase: 'start', file_size: String(v.bytes) },
+          'Facebook video upload (start)',
+        );
+        session = String(r.upload_session_id ?? '');
+        start = Number(r.start_offset ?? 0);
+        end = Number(r.end_offset ?? 0);
+        if (!session)
+          throw new AdapterError('retryable', 'Facebook gave no upload session.', 'Will retry.');
+        await req.saveCheckpoint({
+          upload_session_id: session,
+          video_id: String(r.video_id ?? ''),
+          next_offset: start,
+          end_offset: end,
+        });
+      }
+      while (start < end) {
+        const stop = Math.min(end, start + FB_CHUNK_BYTES, v.bytes);
+        const form = new FormData();
+        form.set('upload_phase', 'transfer');
+        form.set('upload_session_id', session);
+        form.set('start_offset', String(start));
+        form.set(
+          'video_file_chunk',
+          new Blob([new Uint8Array(await v.readRange(start, stop))], {
+            type: 'application/octet-stream',
+          }),
+          'chunk',
+        );
+        let r: Record<string, unknown>;
+        try {
+          r = await this.g.postVideo(
+            `/${account.remoteId}/videos`,
+            account.token,
+            form,
+            'Facebook video upload (transfer)',
+          );
+        } catch (err) {
+          // An expired or unknown session cannot resume: start a new one on the next attempt.
+          if (err instanceof AdapterError && err.kind === 'invalid')
+            await req.saveCheckpoint({ upload_session_id: null, next_offset: 0, end_offset: 0 });
+          throw err;
+        }
+        start = Number(r.start_offset ?? end);
+        end = Number(r.end_offset ?? end);
+        await req.saveCheckpoint({ next_offset: start, end_offset: end });
+      }
+      await req.saveCheckpoint({ publish_call_at: new Date().toISOString() });
+      const params: Record<string, string> = {
+        upload_phase: 'finish',
+        upload_session_id: session,
+        description: content.caption,
+        published: 'true',
+      };
+      if (content.title) params.title = content.title;
+      await this.finishOnce(req, String(req.checkpoint.video_id ?? ''), () =>
+        this.g.postVideo(
+          `/${account.remoteId}/videos`,
+          account.token,
+          params,
+          'Facebook video upload (finish)',
+        ),
+      );
+    }
+    const videoId = String(req.checkpoint.video_id ?? '');
+    await this.checkProcessed(req, videoId);
+    await req.saveCheckpoint({ post_id: videoId });
+    return this.finish(req, videoId);
+  }
+
+  /**
+   * Reel: start (gets a video id) → one upload to rupload (resent from 0 on retry, same video
+   * id) → finish with video_state=PUBLISHED (irreversible) → processing checks via defer.
+   */
+  // VERIFY: Reels publishing is /{page}/video_reels upload_phase start → rupload.facebook.com/video-upload/{ver}/{video_id} (offset, file_size headers) → finish with video_state=PUBLISHED; 30 API-published reels per Page per 24 h (developers.facebook.com/docs/video-api/guides/reels-publishing).
+  private async publishReel(req: PublishRequest): Promise<PublishResult> {
+    const { account, content } = req;
+    const v = req.media[0]!;
+    if (!req.checkpoint.finished_at) {
+      let videoId = typeof req.checkpoint.video_id === 'string' ? req.checkpoint.video_id : '';
+      if (!videoId) {
+        const r = await this.g.post(
+          `/${account.remoteId}/video_reels`,
+          account.token,
+          { upload_phase: 'start' },
+          'Facebook reel (start)',
+        );
+        videoId = String(r.video_id ?? '');
+        if (!videoId)
+          throw new AdapterError('retryable', 'Facebook gave no reel video id.', 'Will retry.');
+        await req.saveCheckpoint({ video_id: videoId });
+      }
+      if (!req.checkpoint.uploaded) {
+        await this.g.rupload(
+          `/video-upload/${this.g.version}/${videoId}`,
+          account.token,
+          await v.load(),
+          0,
+          v.bytes,
+          'Facebook reel upload',
+        );
+        await req.saveCheckpoint({ uploaded: true });
+      }
+      await req.saveCheckpoint({ publish_call_at: new Date().toISOString() });
+      const params: Record<string, string> = {
+        upload_phase: 'finish',
+        video_id: videoId,
+        video_state: 'PUBLISHED',
+        description: content.caption,
+      };
+      if (content.title) params.title = content.title;
+      await this.finishOnce(req, videoId, () =>
+        this.g.post(
+          `/${account.remoteId}/video_reels`,
+          account.token,
+          params,
+          'Facebook reel (finish)',
+        ),
+      );
+    }
+    const videoId = String(req.checkpoint.video_id);
+    await this.checkProcessed(req, videoId);
+    await req.saveCheckpoint({ post_id: videoId });
+    return {
+      ...(await this.finish(req, videoId)),
+      url: `https://www.facebook.com/reel/${videoId}`,
+    };
+  }
+
+  /**
+   * Send the finish call. If it fails as "invalid" but the video already shows as published
+   * (a retry after a lost response), that is success, not an error.
+   */
+  private async finishOnce(
+    req: PublishRequest,
+    videoId: string,
+    send: () => Promise<unknown>,
+  ): Promise<void> {
+    try {
+      await send();
+    } catch (err) {
+      if (!(err instanceof AdapterError && err.kind === 'invalid' && videoId)) throw err;
+      if (!(await this.videoState(req, videoId)).finished) throw err;
+    }
+    await req.saveCheckpoint({ finished_at: new Date().toISOString() });
+  }
+
+  private async videoState(req: PublishRequest, videoId: string): Promise<VideoState> {
+    const r = await this.g.get(
+      `/${videoId}`,
+      req.account.token,
+      { fields: 'status' },
+      'Facebook video status',
+    );
+    const st = (r.status ?? {}) as {
+      video_status?: string;
+      processing_phase?: { status?: string; errors?: Array<{ message?: string }> };
+      publishing_phase?: { status?: string; publish_status?: string };
+    };
+    const pub = st.publishing_phase;
+    return {
+      status: st.video_status ?? 'unknown',
+      failed: st.video_status === 'error' || st.processing_phase?.status === 'error',
+      error: st.processing_phase?.errors?.[0]?.message,
+      finished:
+        pub?.status === 'complete' ||
+        pub?.status === 'in_progress' ||
+        pub?.publish_status === 'published',
+      live: st.video_status === 'ready' && (pub?.status === undefined || pub.status === 'complete'),
+    };
+  }
+
+  /** One processing check: returns when live, throws defer while processing, invalid on error. */
+  // VERIFY: a video's status field has video_status (ready/processing/error), processing_phase and publishing_phase.status (not_started/in_progress/complete) (developers.facebook.com/docs/graph-api/reference/video/).
+  private async checkProcessed(req: PublishRequest, videoId: string): Promise<void> {
+    const st = await this.videoState(req, videoId);
+    if (st.failed) {
+      const why = st.error ?? 'processing failed';
+      throw new AdapterError(
+        'invalid',
+        `Facebook could not process the video: ${why}.`,
+        'Re-export the video (MP4, H.264/AAC) and post it again.',
+        undefined,
+        'video_processing_failed',
+      );
+    }
+    if (st.live) return;
+    if (elapsedSince(req.checkpoint.finished_at) > FB_PROCESSING_TIMEOUT_MS) {
+      throw new AdapterError(
+        'invalid',
+        'Facebook has been processing the video for over 2 hours.',
+        'Check the Page: if the video is not there, retry_post with confirm_not_published: true.',
+        undefined,
+        'processing_timeout',
+      );
+    }
+    throw new AdapterError(
+      'defer',
+      `Facebook is processing the video (${st.status}).`,
+      'Checking again shortly.',
+      FB_PROCESSING_RECHECK_MS,
+      'media_processing',
+    );
+  }
+
   private async finish(req: PublishRequest, postId: string): Promise<PublishResult> {
     const warnings: string[] = [];
     let url = `https://www.facebook.com/${postId}`;
@@ -127,6 +378,13 @@ export class FacebookAdapter implements PlatformAdapter {
     if (typeof cp.post_id === 'string')
       return { state: 'published', result: await this.finish(req, cp.post_id) };
     if (!cp.publish_call_at) return { state: 'not_published' };
+    if (typeof cp.video_id === 'string' && cp.video_id) {
+      // A video is one object: finishing it again cannot make a second post, so publish()
+      // can safely resume. Record whether the finish call already landed.
+      if ((await this.videoState(req, cp.video_id)).finished)
+        await req.saveCheckpoint({ finished_at: cp.finished_at ?? new Date().toISOString() });
+      return { state: 'not_published' };
+    }
     // The publish call was sent but we never saw the answer: look for the post.
     const since = Math.floor(new Date(String(cp.publish_call_at)).getTime() / 1000) - 120;
     const r = await this.g.get(

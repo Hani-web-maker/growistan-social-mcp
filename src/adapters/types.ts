@@ -7,7 +7,10 @@
  * remote id → published; marker but no proof → the adapter searches the platform, and if it
  * still cannot tell, returns `unknown` so a human decides (we never risk a double post).
  *
- * validate lives in src/rules (data-driven); getMetrics/listComments/reply arrive in Phase 3.
+ * Long platform-side steps (video processing) never block: the adapter checks once and throws
+ * `defer` with a retry delay; the worker comes back later and the checkpoint resumes the flow.
+ *
+ * validate lives in src/rules (data-driven); listComments/reply arrive with the manager tools.
  */
 
 export type FetchFn = typeof fetch;
@@ -21,12 +24,24 @@ export interface PublishAccount {
 
 export interface PublishMediaItem {
   mediaId: string;
+  kind: 'image' | 'video';
   /** Public HTTPS URL of the platform rendition (Instagram fetches from here). */
   url: string;
   mime: string;
   width: number;
   height: number;
+  /** Size of the rendition in bytes. */
+  bytes: number;
+  /** Videos: duration of the rendition. */
+  durationMs?: number;
+  /** Videos: public URL of the cover frame (JPEG). */
+  coverUrl?: string;
+  /** The whole rendition (images; small files). */
   load: () => Promise<Buffer>;
+  /** Bytes [start, end) of the rendition: chunked video uploads read one part at a time. */
+  readRange: (start: number, end: number) => Promise<Buffer>;
+  /** Videos: the cover JPEG bytes. */
+  loadCover?: () => Promise<Buffer>;
 }
 
 export interface PublishContent {
@@ -35,6 +50,8 @@ export interface PublishContent {
   link?: string;
   first_comment?: string;
   alt_text?: string;
+  /** Video format ("feed", "reel", "carousel_item") the media was rendered for. */
+  format?: string;
 }
 
 export interface PublishRequest {
@@ -60,11 +77,45 @@ export type ReconcileResult =
 
 export type HealthResult = { ok: true } | { ok: false; needsReconnect: boolean; message: string };
 
+/** Whether a platform supports an operation; when not, why and where that is documented. */
+export type Support = { supported: true } | { supported: false; reason: string; docUrl: string };
+
+export interface AdapterCapabilities {
+  delete: Support;
+  metrics: Support;
+}
+
+/** What a published post is, for metrics lookups (the metric names differ by media type). */
+export interface PublishedRef {
+  remoteId: string;
+  kind: 'text' | 'image' | 'video';
+  format?: string;
+}
+
+/**
+ * One metrics reading. The normalised fields are filled where the platform reports an
+ * equivalent; `raw` keeps the platform's own metric names and values.
+ */
+export interface MetricsSnapshot {
+  views?: number;
+  reach?: number;
+  reactions?: number;
+  comments?: number;
+  shares?: number;
+  saves?: number;
+  clicks?: number;
+  raw: Record<string, number>;
+}
+
 export interface PlatformAdapter {
   readonly platform: string;
+  readonly capabilities: AdapterCapabilities;
   publish(req: PublishRequest): Promise<PublishResult>;
   reconcile(req: PublishRequest): Promise<ReconcileResult>;
+  /** Remove a published post. Only called when capabilities.delete.supported. Idempotent: gone = done. */
   delete?(account: PublishAccount, remoteId: string): Promise<void>;
+  /** Current metrics of a published post. Only called when capabilities.metrics.supported. */
+  getMetrics?(account: PublishAccount, ref: PublishedRef): Promise<MetricsSnapshot>;
   checkHealth?(account: PublishAccount): Promise<HealthResult>;
 }
 
@@ -123,6 +174,11 @@ export async function call(
       'Will retry automatically.',
     );
   }
+}
+
+/** Milliseconds since an ISO timestamp saved in a checkpoint (Infinity if absent). */
+export function elapsedSince(iso: unknown, now = Date.now()): number {
+  return typeof iso === 'string' ? now - new Date(iso).getTime() : Number.POSITIVE_INFINITY;
 }
 
 export function httpKind(status: number): AdapterErrorKind {

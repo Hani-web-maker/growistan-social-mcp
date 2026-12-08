@@ -13,5 +13,6 @@ against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VE
 | [policy.md](policy.md)             | Autonomy levels, caps, approvals, kill switches             |
 | [rules.md](rules.md)               | Platform rules engine and validation                        |
 | [media.md](media.md)               | Import (URL/Drive/base64), SSRF guard, renditions, storage  |
+| [video.md](video.md)               | Video conversion, sandbox, rendition jobs, video uploads    |
 | [adapters.md](adapters.md)         | Facebook, Instagram, LinkedIn adapters; error classes       |
 | [tool-design.md](tool-design.md)   | MCP tool surface and conventions                            |
