@@ -24,7 +24,7 @@ Times are shown as `YYYY-MM-DD HH:mm Zone (UTC±hh:mm)` next to ISO UTC.
 | `import_media {brand, source, tags?, alt_text?}`            | `source`: `{type:"drive_folder", path:"Social/Photos", pick:"latest", limit:1}`, `{type:"drive_file", file_id}`, `{type:"url", url}` (https, public only), `{type:"base64", data}`. Dedupes by content. |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_media {brand, tag?, kind?, unused?, cursor?, limit?}` | Library, newest first.                                                                                                                                                                                  |
-| `prepare_media {brand, media_id, platforms}`                | Builds platform renditions now (otherwise done at publish time); returns public URLs and what was changed.                                                                                              |
+| `prepare_media {brand, media_id, platforms, format?}`       | Builds platform renditions now (otherwise done at publish time); returns public URLs and what was changed. Videos convert in the background: `status: processing` first, then `ready` (+ `cover_url`).  |
 
 ## Posts
 

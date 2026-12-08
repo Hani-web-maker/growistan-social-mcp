@@ -25,7 +25,7 @@ import {
 import { validateForPlatform, type RuleIssue } from '../rules/validate.js';
 import { approvalUrl, createApproval } from './approvals.js';
 import { policyOf, requireBrand } from './brands.js';
-import { requireMedia, type MediaRow } from './media.js';
+import { queueVideoRendition, requireMedia, variantFor, type MediaRow } from './media.js';
 
 // ---------------- input ----------------
 
@@ -45,6 +45,12 @@ export const PerPlatformSchema = z
     first_comment: z.string().max(8000).optional(),
     link: z.string().url().max(2000).optional(),
     alt_text: z.string().max(1000).optional(),
+    format: z
+      .enum(['feed', 'reel'])
+      .optional()
+      .describe(
+        'Video only: "reel" (Facebook/Instagram Reels) or "feed" (a regular video post). Default: the platform default from get_platform_rules.',
+      ),
   })
   .strict();
 
@@ -127,6 +133,8 @@ export interface TargetContentStored {
   link?: string;
   first_comment?: string;
   alt_text?: string;
+  /** Video format chosen for this platform ("feed" or "reel"). */
+  format?: string;
   media_ids: string[];
 }
 
@@ -217,6 +225,7 @@ function contentFor(spec: PostSpec, platform: string, kitHashtags: string[]): Ta
   if (link) c.link = link;
   if (first) c.first_comment = first;
   if (alt) c.alt_text = alt;
+  if (o.format) c.format = o.format;
   return c;
 }
 
@@ -295,6 +304,7 @@ async function plan(
         width: m.width,
         height: m.height,
         bytes: Number(m.bytes),
+        durationMs: m.duration_ms,
       })),
     );
     return { account, content, media, issues };
@@ -695,6 +705,17 @@ async function insertTargets(
       ],
     );
     out.push(row!);
+    // Queue video conversions now, so they are ready by publish time (drafts wait).
+    if (status !== 'draft') {
+      for (const m of t.media.filter((x) => x.kind === 'video')) {
+        await queueVideoRendition(
+          c,
+          m,
+          t.account.platform,
+          variantFor(m, t.account.platform, t.content.format, t.media.length),
+        );
+      }
+    }
   }
   return out;
 }

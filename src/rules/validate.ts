@@ -1,4 +1,6 @@
-import { rulesFor, type PlatformRules } from './platforms.js';
+import { rulesFor, type PlatformRules, type VideoRules } from './platforms.js';
+import { ToolError } from '../lib/errors.js';
+import { OUTPUT_LONG_SIDE_CAP, ratioOk } from '../media/video.js';
 
 export interface MediaFacts {
   id: string;
@@ -7,6 +9,7 @@ export interface MediaFacts {
   width: number;
   height: number;
   bytes: number;
+  durationMs?: number | null;
 }
 
 export interface ContentFacts {
@@ -15,6 +18,8 @@ export interface ContentFacts {
   first_comment?: string;
   link?: string;
   alt_text?: string;
+  /** Video format, e.g. "reel" or "feed" (platform default if omitted). */
+  format?: string;
 }
 
 export type Severity = 'error' | 'auto_fix' | 'warning';
@@ -134,17 +139,40 @@ export function validateForPlatform(
     });
   }
 
+  const videos = media.filter((m) => m.kind === 'video');
+  let vr: VideoRules | undefined;
+  if (videos.length) {
+    const resolved = resolveVideoFormat(r, content.format, media.length);
+    if ('error' in resolved) issues.push(resolved.error);
+    else vr = resolved.rules;
+    if (vr && media.length > 1 && !r.carousel.video_items.value) {
+      issues.push({
+        severity: 'error',
+        code: 'video_must_be_alone',
+        message: `${r.label}: a video post has exactly one video (no other images or videos).`,
+        fix: `Post the video on its own, and the images as a separate post.`,
+      });
+    }
+    if (vr && /reel/.test(vr.format) && media.length !== 1) {
+      issues.push({
+        severity: 'error',
+        code: 'reel_single_video',
+        message: `${vr.label}: a reel is exactly one video.`,
+        fix: 'Use one video, or post the media as a carousel/feed post instead.',
+      });
+    }
+  } else if (content.format && r.video && /reel/.test(content.format)) {
+    issues.push({
+      severity: 'error',
+      code: 'reel_needs_video',
+      message: `${r.label}: format "${content.format}" needs a video.`,
+      fix: 'Add a video (import_media), or remove the format.',
+    });
+  }
+
   for (const m of media) {
     if (m.kind === 'video') {
-      if (!r.video_publishing_supported) {
-        issues.push({
-          severity: 'error',
-          code: 'video_not_supported_yet',
-          media_id: m.id,
-          message: `${r.label}: video publishing is not enabled on this server yet (Phase 1 hardening).`,
-          fix: 'Use images for now, or save the post as a draft.',
-        });
-      }
+      if (vr) issues.push(...validateVideo(vr, m, platform));
       continue;
     }
     const ratio = m.width / m.height;
@@ -186,6 +214,92 @@ export function validateForPlatform(
 
 function ratioLabel(r: number): string {
   if (Math.abs(r - 0.8) < 0.001) return '4:5';
+  if (Math.abs(r - 9 / 16) < 0.001) return '9:16';
+  if (Math.abs(r - 1) < 0.001) return '1:1';
+  if (Math.abs(r - 16 / 9) < 0.001) return '16:9';
   if (Math.abs(r - 1.91) < 0.001) return '1.91:1';
   return `${r}:1`;
+}
+
+export function resolveVideoFormat(
+  r: PlatformRules,
+  format: string | undefined,
+  mediaCount: number,
+): { rules: VideoRules } | { error: RuleIssue } {
+  if (!r.video) {
+    return {
+      error: {
+        severity: 'error',
+        code: 'video_not_supported',
+        message: `${r.label} does not publish video.`,
+        fix: `Remove the video for ${r.platform}, or remove this target.`,
+      },
+    };
+  }
+  const f =
+    format ??
+    (mediaCount > 1 && r.video.formats.carousel_item ? 'carousel_item' : r.video.default_format);
+  const rules = r.video.formats[f];
+  if (!rules) {
+    return {
+      error: {
+        severity: 'error',
+        code: 'unknown_video_format',
+        message: `${r.label} has no video format "${f}".`,
+        fix: `Use per_platform.${r.platform}.format = one of: ${Object.keys(r.video.formats).join(', ')}.`,
+      },
+    };
+  }
+  return { rules };
+}
+
+function validateVideo(v: VideoRules, m: MediaFacts, platform: string): RuleIssue[] {
+  const issues: RuleIssue[] = [];
+  // Unknown duration (not probed): the conversion step checks it instead.
+  const seconds = m.durationMs ? m.durationMs / 1000 : null;
+  if (seconds !== null && seconds < v.min_duration_s.value - 0.05) {
+    issues.push({
+      severity: 'error',
+      code: 'video_too_short',
+      media_id: m.id,
+      message: `${v.label}: video ${m.id} is ${seconds.toFixed(1)} s; the minimum is ${v.min_duration_s.value} s.`,
+      fix: 'Use a longer clip (make_video can extend stills into a clip).',
+    });
+  }
+  if (seconds !== null && seconds > v.max_duration_s.value + 0.5) {
+    issues.push({
+      severity: 'error',
+      code: 'video_too_long',
+      media_id: m.id,
+      message: `${v.label}: video ${m.id} is ${Math.round(seconds)} s; the maximum is ${v.max_duration_s.value} s.`,
+      fix: `Trim it to ${v.max_duration_s.value} s or less, or choose another format.`,
+    });
+  }
+  const ratio = m.width / m.height;
+  const changes = ['transcode to H.264/AAC MP4 with normalised loudness'];
+  if (!ratioOk(ratio, v.min_ratio.value, v.max_ratio.value)) {
+    changes.push(`crop to ${ratioLabel(v.recommended_ratio)} (video is ${ratio.toFixed(2)}:1)`);
+  }
+  const longSide = Math.min(v.max_long_side.value, OUTPUT_LONG_SIDE_CAP);
+  if (Math.max(m.width, m.height) > longSide)
+    changes.push(`scale to ${longSide}px on the long side`);
+  issues.push({
+    severity: 'auto_fix',
+    code: 'needs_rendition',
+    media_id: m.id,
+    message: `${v.label}: video ${m.id} needs: ${changes.join(', ')}.`,
+    fix: `Call prepare_media with media_id=${m.id} and platforms=["${platform}"] to preview; otherwise it is done automatically before publishing.`,
+  });
+  return issues;
+}
+
+/** The video rules a post's video will be rendered for (throws on an unusable format). */
+export function videoRulesForPost(
+  platform: string,
+  format: string | undefined,
+  mediaCount: number,
+): VideoRules {
+  const r = resolveVideoFormat(rulesFor(platform), format, mediaCount);
+  if ('error' in r) throw new ToolError(r.error.code, r.error.message, r.error.fix);
+  return r.rules;
 }

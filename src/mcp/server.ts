@@ -229,7 +229,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
 
   tool(
     'prepare_media',
-    'Create the platform-ready version of a media item (crop to allowed aspect ratio, resize, convert to JPEG, compress) and return a preview URL per platform, plus anything that cannot be fixed. Publishing does this automatically; call it to preview crops.',
+    'Create the platform-ready version of a media item and return a preview URL per platform, plus anything that cannot be fixed. Images: crop to an allowed aspect ratio, resize, JPEG, compress (instant). Videos: H.264/AAC MP4 re-encode, crop, scale, frame rate, loudness normalised to -14 LUFS, cover frame; this runs in the background, so the first call returns status "processing": call again after a minute. Publishing does this automatically.',
     z.object({
       brand: brandArg,
       media_id: z.string().uuid(),
@@ -237,6 +237,12 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
         .array(z.enum(['facebook', 'instagram', 'linkedin']))
         .min(1)
         .max(3),
+      format: z
+        .enum(['feed', 'reel'])
+        .optional()
+        .describe(
+          'Videos only: "reel" or "feed" (default: each platform\'s default, see get_platform_rules).',
+        ),
     }),
     { idempotent: true },
     (a) => prepareMedia(deps, caller, a),

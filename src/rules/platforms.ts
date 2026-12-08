@@ -7,7 +7,7 @@
  * reading of the docs and is deliberately on the conservative side.
  */
 
-export const RULES_VERSION = '2026-12-07.1';
+export const RULES_VERSION = '2026-12-08.1';
 
 export interface Fact<T> {
   value: T;
@@ -35,6 +35,38 @@ export interface ImageRules {
   max_pixels?: Fact<number>;
 }
 
+/**
+ * Video rules for one publishing format (e.g. a Facebook feed video vs a Reel). prepare_media
+ * transcodes every video to H.264/AAC in MP4 within these limits; values a transcode cannot
+ * fix (duration, file size after encoding) block with a clear fix.
+ */
+export interface VideoRules {
+  format: string;
+  label: string;
+  containers: Fact<string[]>;
+  video_codecs: Fact<string[]>;
+  audio_codecs: Fact<string[]>;
+  min_duration_s: Fact<number>;
+  max_duration_s: Fact<number>;
+  max_bytes: Fact<number>;
+  min_fps: Fact<number>;
+  max_fps: Fact<number>;
+  /** width / height */
+  min_ratio: Fact<number>;
+  max_ratio: Fact<number>;
+  /** Target ratio when the source is outside [min_ratio, max_ratio]. */
+  recommended_ratio: number;
+  /** Longest side, pixels. */
+  max_long_side: Fact<number>;
+  /** Shortest side, pixels (smaller sources are upscaled). */
+  min_short_side?: Fact<number>;
+  max_bitrate_kbps: Fact<number>;
+  audio_sample_rate: Fact<number>;
+  audio_bitrate_kbps: Fact<number>;
+  /** The platform accepts a separate cover image / thumbnail. */
+  cover: Fact<boolean>;
+}
+
 export interface PlatformRules {
   platform: string;
   label: string;
@@ -46,9 +78,10 @@ export interface PlatformRules {
   links_clickable_in_caption: Fact<boolean>;
   link_advice?: string;
   image: ImageRules;
-  carousel: { min: number; max: Fact<number> };
-  /** Video publishing is Phase 1 hardening; rules are recorded now. */
-  video_publishing_supported: boolean;
+  /** `video_items`: whether a multi-media post may contain videos (else a video post has exactly one item). */
+  carousel: { min: number; max: Fact<number>; video_items: Fact<boolean> };
+  /** Video formats this platform publishes; null = no video. `default_format` is used unless the post picks one. */
+  video: { default_format: string; formats: Record<string, VideoRules> } | null;
   rate_limits: Array<{ what: string; limit: Fact<number>; window: string }>;
   notes: string[];
 }
@@ -67,6 +100,16 @@ const LI_IMAGES =
 const LI_MULTI =
   'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/multiimage-post-api';
 
+const FB_VIDEO = 'https://developers.facebook.com/docs/video-api/guides/publishing';
+const FB_VIDEO_SPECS = 'https://www.facebook.com/business/help/1197310377458076';
+const FB_REELS = 'https://developers.facebook.com/docs/video-api/guides/reels-publishing';
+const LI_VIDEOS =
+  'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api';
+
+const MB = 1024 * 1024;
+const MP4 = ['mp4', 'mov'];
+const H264_HEVC = ['h264', 'hevc'];
+
 export const RULES: Record<string, PlatformRules> = {
   facebook: {
     platform: 'facebook',
@@ -84,8 +127,53 @@ export const RULES: Record<string, PlatformRules> = {
       max_bytes: fact(4 * 1024 * 1024, FB_PHOTOS),
       max_width: fact(2048, FB_PHOTOS),
     },
-    carousel: { min: 2, max: fact(10, FB_FEED) },
-    video_publishing_supported: false,
+    carousel: { min: 2, max: fact(10, FB_FEED), video_items: fact(false, FB_FEED) },
+    video: {
+      default_format: 'feed',
+      formats: {
+        feed: {
+          format: 'feed',
+          label: 'Facebook Page video',
+          containers: fact(MP4, FB_VIDEO_SPECS),
+          video_codecs: fact(H264_HEVC, FB_VIDEO_SPECS),
+          audio_codecs: fact(['aac'], FB_VIDEO_SPECS),
+          min_duration_s: fact(1, FB_VIDEO_SPECS),
+          max_duration_s: fact(240 * 60, FB_VIDEO_SPECS),
+          max_bytes: fact(10 * 1024 * MB, FB_VIDEO_SPECS),
+          min_fps: fact(23, FB_VIDEO_SPECS),
+          max_fps: fact(60, FB_VIDEO_SPECS),
+          min_ratio: fact(9 / 16, FB_VIDEO_SPECS),
+          max_ratio: fact(16 / 9, FB_VIDEO_SPECS),
+          recommended_ratio: 4 / 5,
+          max_long_side: fact(1920, FB_VIDEO_SPECS),
+          max_bitrate_kbps: fact(8_000, FB_VIDEO_SPECS),
+          audio_sample_rate: fact(48_000, FB_VIDEO_SPECS),
+          audio_bitrate_kbps: fact(128, FB_VIDEO_SPECS),
+          cover: fact(false, FB_VIDEO),
+        },
+        reel: {
+          format: 'reel',
+          label: 'Facebook Reel',
+          containers: fact(['mp4'], FB_REELS),
+          video_codecs: fact(['h264', 'hevc', 'vp9', 'av1'], FB_REELS),
+          audio_codecs: fact(['aac'], FB_REELS),
+          min_duration_s: fact(3, FB_REELS),
+          max_duration_s: fact(90, FB_REELS),
+          max_bytes: fact(1024 * MB, FB_REELS),
+          min_fps: fact(24, FB_REELS),
+          max_fps: fact(60, FB_REELS),
+          min_ratio: fact(9 / 16, FB_REELS),
+          max_ratio: fact(9 / 16, FB_REELS),
+          recommended_ratio: 9 / 16,
+          max_long_side: fact(1920, FB_REELS),
+          min_short_side: fact(540, FB_REELS),
+          max_bitrate_kbps: fact(8_000, FB_REELS),
+          audio_sample_rate: fact(48_000, FB_REELS),
+          audio_bitrate_kbps: fact(128, FB_REELS),
+          cover: fact(false, FB_REELS),
+        },
+      },
+    },
     rate_limits: [],
     notes: ['Multi-photo posts upload each photo unpublished, then attach them to one feed post.'],
   },
@@ -112,8 +200,52 @@ export const RULES: Record<string, PlatformRules> = {
       min_width: fact(320, IG_MEDIA),
       max_width: fact(1440, IG_MEDIA),
     },
-    carousel: { min: 2, max: fact(10, IG_PUB) },
-    video_publishing_supported: false,
+    carousel: { min: 2, max: fact(10, IG_PUB), video_items: fact(true, IG_PUB) },
+    video: {
+      default_format: 'reel',
+      formats: {
+        reel: {
+          format: 'reel',
+          label: 'Instagram Reel',
+          containers: fact(['mp4', 'mov'], IG_MEDIA),
+          video_codecs: fact(H264_HEVC, IG_MEDIA),
+          audio_codecs: fact(['aac'], IG_MEDIA),
+          min_duration_s: fact(3, IG_MEDIA),
+          max_duration_s: fact(15 * 60, IG_MEDIA),
+          max_bytes: fact(300 * MB, IG_MEDIA),
+          min_fps: fact(23, IG_MEDIA),
+          max_fps: fact(60, IG_MEDIA),
+          min_ratio: fact(0.01, IG_MEDIA),
+          max_ratio: fact(10, IG_MEDIA),
+          recommended_ratio: 9 / 16,
+          max_long_side: fact(1920, IG_MEDIA),
+          max_bitrate_kbps: fact(25_000, IG_MEDIA),
+          audio_sample_rate: fact(48_000, IG_MEDIA),
+          audio_bitrate_kbps: fact(128, IG_MEDIA),
+          cover: fact(true, IG_MEDIA),
+        },
+        carousel_item: {
+          format: 'carousel_item',
+          label: 'Instagram carousel video',
+          containers: fact(['mp4', 'mov'], IG_MEDIA),
+          video_codecs: fact(H264_HEVC, IG_MEDIA),
+          audio_codecs: fact(['aac'], IG_MEDIA),
+          min_duration_s: fact(3, IG_MEDIA),
+          max_duration_s: fact(60, IG_MEDIA),
+          max_bytes: fact(100 * MB, IG_MEDIA),
+          min_fps: fact(23, IG_MEDIA),
+          max_fps: fact(60, IG_MEDIA),
+          min_ratio: fact(0.8, IG_MEDIA),
+          max_ratio: fact(1.91, IG_MEDIA),
+          recommended_ratio: 1,
+          max_long_side: fact(1920, IG_MEDIA),
+          max_bitrate_kbps: fact(25_000, IG_MEDIA),
+          audio_sample_rate: fact(48_000, IG_MEDIA),
+          audio_bitrate_kbps: fact(128, IG_MEDIA),
+          cover: fact(false, IG_MEDIA),
+        },
+      },
+    },
     rate_limits: [
       {
         what: 'API-published posts per IG account',
@@ -148,8 +280,32 @@ export const RULES: Record<string, PlatformRules> = {
       max_width: fact(4096, LI_IMAGES),
       max_pixels: fact(36_152_320, LI_IMAGES),
     },
-    carousel: { min: 2, max: fact(20, LI_MULTI) },
-    video_publishing_supported: false,
+    carousel: { min: 2, max: fact(20, LI_MULTI), video_items: fact(false, LI_VIDEOS) },
+    video: {
+      default_format: 'feed',
+      formats: {
+        feed: {
+          format: 'feed',
+          label: 'LinkedIn video',
+          containers: fact(['mp4'], LI_VIDEOS),
+          video_codecs: fact(['h264'], LI_VIDEOS),
+          audio_codecs: fact(['aac'], LI_VIDEOS),
+          min_duration_s: fact(3, LI_VIDEOS),
+          max_duration_s: fact(30 * 60, LI_VIDEOS),
+          max_bytes: fact(500 * MB, LI_VIDEOS),
+          min_fps: fact(10, LI_VIDEOS),
+          max_fps: fact(60, LI_VIDEOS),
+          min_ratio: fact(1 / 2.4, LI_VIDEOS),
+          max_ratio: fact(2.4, LI_VIDEOS),
+          recommended_ratio: 1,
+          max_long_side: fact(4096, LI_VIDEOS),
+          max_bitrate_kbps: fact(30_000, LI_VIDEOS),
+          audio_sample_rate: fact(48_000, LI_VIDEOS),
+          audio_bitrate_kbps: fact(128, LI_VIDEOS),
+          cover: fact(false, LI_VIDEOS),
+        },
+      },
+    },
     rate_limits: [],
     notes: [
       'Commentary uses LinkedIn "little text": reserved characters are escaped automatically.',
@@ -169,14 +325,57 @@ export const RULES: Record<string, PlatformRules> = {
       max_bytes: fact(8 * 1024 * 1024, 'internal', true),
       max_width: fact(2048, 'internal', true),
     },
-    carousel: { min: 2, max: fact(10, 'internal', true) },
-    video_publishing_supported: false,
+    carousel: {
+      min: 2,
+      max: fact(10, 'internal', true),
+      video_items: fact(false, 'internal', true),
+    },
+    video: {
+      default_format: 'feed',
+      formats: {
+        feed: {
+          format: 'feed',
+          label: 'Mock video',
+          containers: fact(['mp4'], 'internal', true),
+          video_codecs: fact(['h264'], 'internal', true),
+          audio_codecs: fact(['aac'], 'internal', true),
+          min_duration_s: fact(1, 'internal', true),
+          max_duration_s: fact(600, 'internal', true),
+          max_bytes: fact(200 * MB, 'internal', true),
+          min_fps: fact(10, 'internal', true),
+          max_fps: fact(60, 'internal', true),
+          min_ratio: fact(0.5, 'internal', true),
+          max_ratio: fact(2, 'internal', true),
+          recommended_ratio: 1,
+          max_long_side: fact(1280, 'internal', true),
+          max_bitrate_kbps: fact(4_000, 'internal', true),
+          audio_sample_rate: fact(48_000, 'internal', true),
+          audio_bitrate_kbps: fact(128, 'internal', true),
+          cover: fact(true, 'internal', true),
+        },
+      },
+    },
     rate_limits: [],
     notes: [
       'Publishes to an in-process log. #fail forces a retryable error, #fatal a permanent one.',
     ],
   },
 };
+
+const round = (n: number) => Math.round(n * 1000) / 1000;
+
+/** The video rules for a platform and (optional) format; throws for unknown formats. */
+export function videoRulesFor(platform: string, format?: string): VideoRules {
+  const v = rulesFor(platform).video;
+  if (!v) throw new Error(`${platform} does not publish video.`);
+  const f = v.formats[format ?? v.default_format];
+  if (!f) {
+    throw new Error(
+      `${platform} has no video format "${format}". Use one of: ${Object.keys(v.formats).join(', ')}.`,
+    );
+  }
+  return f;
+}
 
 export function rulesFor(platform: string): PlatformRules {
   const r = RULES[platform];
@@ -201,6 +400,17 @@ export function compactRules(platform: string): Record<string, unknown> {
       max_width: r.image.max_width.value,
     },
     carousel_max: r.carousel.max.value,
-    video_publishing_supported: r.video_publishing_supported,
+    video: r.video
+      ? Object.fromEntries(
+          Object.values(r.video.formats).map((v) => [
+            v.format,
+            {
+              duration_s: [v.min_duration_s.value, v.max_duration_s.value],
+              ratio: [round(v.min_ratio.value), round(v.max_ratio.value)],
+              max_mb: Math.floor(v.max_bytes.value / MB),
+            },
+          ]),
+        )
+      : null,
   };
 }

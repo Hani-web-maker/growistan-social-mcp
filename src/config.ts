@@ -105,6 +105,19 @@ const EnvSchema = z.object({
   IP_AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
   WORKER_POLL_MS: z.coerce.number().int().min(250).default(5000),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),
+  /** Video conversions run at the same time (each uses VIDEO_THREADS cores). */
+  VIDEO_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
+  VIDEO_THREADS: z.coerce.number().int().min(1).max(16).default(2),
+  /** Wall-clock limit for one conversion; the process is killed after it. */
+  VIDEO_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(10_000)
+    .default(25 * 60_000),
+  /** Address-space limit for ffmpeg (prlimit --as). */
+  VIDEO_MEMORY_MB: z.coerce.number().int().min(256).default(4096),
+  /** Scratch directory for conversions (deleted after each job). Default: the OS temp dir. */
+  VIDEO_TMP_DIR: optionalString,
 
   SMTP_URL: optionalString,
   ALERT_EMAIL_TO: optionalString,

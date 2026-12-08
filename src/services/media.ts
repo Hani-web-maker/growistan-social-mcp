@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { asActor } from '../db/scope.js';
 import type { Caller, Deps } from '../context.js';
+import type { DbClient } from '../db/pool.js';
 import { audit, listAccounts, many, one } from '../db/repo.js';
 import { DriveClient } from '../connect/google.js';
 import { sha256Hex } from '../lib/crypto.js';
@@ -9,7 +10,7 @@ import { ToolError } from '../lib/errors.js';
 import { imageRendition, probe } from '../media/process.js';
 import { safeFetch } from '../media/safe-fetch.js';
 import { RULES_VERSION, rulesFor } from '../rules/platforms.js';
-import { validateForPlatform } from '../rules/validate.js';
+import { validateForPlatform, videoRulesForPost } from '../rules/validate.js';
 import { accessToken } from './accounts.js';
 import { requireBrand } from './brands.js';
 
@@ -59,15 +60,38 @@ export interface MediaRow {
 export interface RenditionRow {
   id: string;
   media_id: string;
+  brand_id: string;
   platform: string;
+  variant: string;
+  rules_version: string;
+  status: 'pending' | 'ready' | 'failed';
+  public_url: string | null;
+  storage_key: string | null;
+  mime: string | null;
+  width: number | null;
+  height: number | null;
+  bytes: string | null;
+  duration_ms: number | null;
+  sha256: string | null;
+  cover_url: string | null;
+  cover_key: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  attempts: number;
+  changes: string[];
+  created_at: Date;
+  updated_at: Date;
+}
+
+export type ReadyRendition = RenditionRow & {
+  status: 'ready';
   public_url: string;
   storage_key: string;
   mime: string;
   width: number;
   height: number;
   bytes: string;
-  changes: string[];
-}
+};
 
 export function mediaView(m: MediaRow): Record<string, unknown> {
   return {
@@ -307,24 +331,43 @@ export async function requireMedia(
   return ids.map((i) => byId.get(i)!);
 }
 
-/** Create (or reuse) the rendition of `m` for `platform` under the current rules version. */
-export async function ensureRendition(
+const RENDITION_KEY = 'media_id = $1 AND platform = $2 AND variant = $3 AND rules_version = $4';
+
+/** The rendition variant of a media item for a post: '' for images, the video format for videos. */
+export function variantFor(
+  m: MediaRow,
+  platform: string,
+  format: string | undefined,
+  mediaCount: number,
+): string {
+  return m.kind === 'video' ? videoRulesForPost(platform, format, mediaCount).format : '';
+}
+
+/**
+ * Look up (or start) the rendition of `m` for `platform`/`variant` under the current rules.
+ * Images are made inline. Videos are queued for the worker: the row is returned with status
+ * 'pending' until it is ready, or 'failed' with the reason.
+ */
+export async function requestRendition(
   deps: Deps,
   m: MediaRow,
   platform: string,
+  variant: string,
 ): Promise<RenditionRow> {
+  const params = [m.id, platform, variant, RULES_VERSION];
   const existing = await one<RenditionRow>(
     deps.db,
-    'SELECT * FROM media_renditions WHERE media_id = $1 AND platform = $2 AND rules_version = $3',
-    [m.id, platform, RULES_VERSION],
+    `SELECT * FROM media_renditions WHERE ${RENDITION_KEY}`,
+    params,
   );
   if (existing) return existing;
-  if (m.kind !== 'image') {
-    throw new ToolError(
-      'video_not_supported_yet',
-      'Video renditions are not enabled yet (Phase 1 hardening).',
-      'Use images for now.',
-    );
+  if (m.kind === 'video') {
+    await queueVideoRendition(deps.db, m, platform, variant);
+    return (await one<RenditionRow>(
+      deps.db,
+      `SELECT * FROM media_renditions WHERE ${RENDITION_KEY}`,
+      params,
+    ))!;
   }
   const original = await deps.storage.getPrivate(m.storage_key);
   const r = await imageRendition(original, rulesFor(platform).image);
@@ -332,9 +375,9 @@ export async function ensureRendition(
   const url = await deps.storage.putPublic(key, r.body, 'image/jpeg');
   const row = await one<RenditionRow>(
     deps.db,
-    `INSERT INTO media_renditions (media_id, brand_id, platform, rules_version, storage_key, public_url, mime, width, height, bytes, changes)
-     VALUES ($1,$2,$3,$4,$5,$6,'image/jpeg',$7,$8,$9,$10)
-     ON CONFLICT (media_id, platform, rules_version) DO NOTHING RETURNING *`,
+    `INSERT INTO media_renditions (media_id, brand_id, platform, variant, rules_version, storage_key, public_url, mime, width, height, bytes, changes)
+     VALUES ($1,$2,$3,'',$4,$5,$6,'image/jpeg',$7,$8,$9,$10)
+     ON CONFLICT ON CONSTRAINT media_renditions_unique DO NOTHING RETURNING *`,
     [
       m.id,
       m.brand_id,
@@ -353,15 +396,85 @@ export async function ensureRendition(
   await deps.storage.deletePublic(key).catch(() => undefined);
   return (await one<RenditionRow>(
     deps.db,
-    'SELECT * FROM media_renditions WHERE media_id = $1 AND platform = $2 AND rules_version = $3',
-    [m.id, platform, RULES_VERSION],
+    `SELECT * FROM media_renditions WHERE ${RENDITION_KEY}`,
+    params,
   ))!;
+}
+
+/** Queue a video conversion (no-op if one exists) and wake the worker. */
+export async function queueVideoRendition(
+  db: DbClient,
+  m: MediaRow,
+  platform: string,
+  variant: string,
+): Promise<void> {
+  const r = await db.query(
+    `INSERT INTO media_renditions (media_id, brand_id, platform, variant, rules_version, status)
+     VALUES ($1, $2, $3, $4, $5, 'pending') ON CONFLICT ON CONSTRAINT media_renditions_unique DO NOTHING`,
+    [m.id, m.brand_id, platform, variant, RULES_VERSION],
+  );
+  if (r.rowCount) await db.query("SELECT pg_notify('gsm_due', '')");
+}
+
+/** Raised while a video rendition is still being made: callers retry later. */
+export class RenditionPending extends ToolError {
+  constructor(platform: string) {
+    super(
+      'media_processing',
+      `The video for ${platform} is still being converted.`,
+      'Nothing to do: it is checked again automatically (prepare_media shows progress).',
+    );
+  }
+}
+
+/** A ready rendition, or RenditionPending / the failure as a ToolError. */
+export async function ensureRendition(
+  deps: Deps,
+  m: MediaRow,
+  platform: string,
+  variant = '',
+): Promise<ReadyRendition> {
+  const r = await requestRendition(deps, m, platform, variant);
+  if (r.status === 'ready') return r as ReadyRendition;
+  if (r.status === 'failed') {
+    throw new ToolError(
+      r.error_code ?? 'video_processing_failed',
+      r.error_message ?? 'The video could not be converted.',
+      'Export the video again as a standard MP4 (H.264/AAC), import it, and use the new media_id.',
+    );
+  }
+  throw new RenditionPending(platform);
+}
+
+export function renditionView(r: RenditionRow): Record<string, unknown> {
+  if (r.status === 'pending')
+    return {
+      status: 'processing',
+      message: 'Converting the video in the background; call prepare_media again in a minute.',
+    };
+  if (r.status === 'failed')
+    return {
+      status: 'failed',
+      code: r.error_code,
+      message: r.error_message,
+      fix: 'Export the video again as a standard MP4 (H.264/AAC), import it, and use the new media_id.',
+    };
+  return {
+    status: 'ready',
+    preview_url: r.public_url,
+    width: r.width,
+    height: r.height,
+    bytes: Number(r.bytes),
+    ...(r.duration_ms ? { duration_s: Math.round(r.duration_ms / 100) / 10 } : {}),
+    ...(r.cover_url ? { cover_url: r.cover_url } : {}),
+    changes: r.changes,
+  };
 }
 
 export async function prepareMedia(
   deps: Deps,
   caller: Caller,
-  input: { brand: string; media_id: string; platforms: string[] },
+  input: { brand: string; media_id: string; platforms: string[]; format?: string | undefined },
 ): Promise<Record<string, unknown>> {
   return asActor(caller.actor, async () => {
     const brand = await requireBrand(deps, caller, input.brand);
@@ -369,16 +482,21 @@ export async function prepareMedia(
     const results: Record<string, unknown>[] = [];
     for (const platform of input.platforms) {
       rulesFor(platform);
-      const issues = validateForPlatform(platform, { caption: '' }, [
-        {
-          id: m!.id,
-          kind: m!.kind,
-          mime: m!.mime,
-          width: m!.width,
-          height: m!.height,
-          bytes: Number(m!.bytes),
-        },
-      ]).filter((i) => i.media_id);
+      const issues = validateForPlatform(
+        platform,
+        { caption: '', ...(input.format ? { format: input.format } : {}) },
+        [
+          {
+            id: m!.id,
+            kind: m!.kind,
+            mime: m!.mime,
+            width: m!.width,
+            height: m!.height,
+            bytes: Number(m!.bytes),
+            durationMs: m!.duration_ms,
+          },
+        ],
+      ).filter((i) => i.media_id || i.severity === 'error');
       const blocking = issues.filter((i) => i.severity === 'error');
       if (blocking.length) {
         results.push({
@@ -388,15 +506,13 @@ export async function prepareMedia(
         });
         continue;
       }
-      const r = await ensureRendition(deps, m!, platform);
+      const variant = variantFor(m!, platform, input.format, 1);
+      const r = await requestRendition(deps, m!, platform, variant);
       results.push({
         platform,
-        ok: true,
-        preview_url: r.public_url,
-        width: r.width,
-        height: r.height,
-        bytes: Number(r.bytes),
-        changes: r.changes,
+        ...(variant ? { format: variant } : {}),
+        ok: r.status !== 'failed',
+        ...renditionView(r),
       });
     }
     await audit(deps.db, {
