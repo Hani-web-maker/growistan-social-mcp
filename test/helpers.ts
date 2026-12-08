@@ -33,6 +33,8 @@ export function testEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     LINKEDIN_CLIENT_ID: 'li-client',
     LINKEDIN_CLIENT_SECRET: 'li-secret',
     ENABLE_MOCK_PLATFORM: 'true',
+    IP_RATE_LIMIT_PER_MINUTE: '100000',
+    IP_AUTH_RATE_LIMIT_PER_MINUTE: '100000',
     ...extra,
   };
 }

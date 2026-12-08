@@ -99,6 +99,10 @@ const EnvSchema = z.object({
   ENABLE_MOCK_PLATFORM: bool,
 
   MCP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(120),
+  /** Per client IP, before any authentication or database work: every public endpoint. */
+  IP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(300),
+  /** Per client IP on sign-in, token, registration, connect and approval endpoints. */
+  IP_AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
   WORKER_POLL_MS: z.coerce.number().int().min(250).default(5000),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),
 

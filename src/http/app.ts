@@ -26,6 +26,51 @@ export function redactPath(path: string): string {
   return path.replace(/\b(apv_|cl_|st_|req_)[A-Za-z0-9_-]+/g, '$1…').split('?')[0]!;
 }
 
+/** Paths that sign people in, mint tokens, register clients or carry one-time link tokens. */
+export const AUTH_PATHS = /^\/(authorize|token|register|revoke|auth\/|connect\/|approve\/|oauth\/)/;
+/** Paths under the general per-IP limit (everything except health checks). */
+const LIMITED_PATHS =
+  /^\/(mcp|authorize|token|register|revoke|auth\/|connect\/|approve\/|oauth\/|\.well-known\/)/;
+
+function limiterFor(redis: Redis | null, prefix: string, points: number): RateLimiterAbstract {
+  return redis
+    ? new RateLimiterRedis({
+        storeClient: redis,
+        keyPrefix: prefix,
+        points,
+        duration: 60,
+        insuranceLimiter: new RateLimiterMemory({ points, duration: 60 }),
+      })
+    : new RateLimiterMemory({ keyPrefix: prefix, points, duration: 60 });
+}
+
+/** Express middleware: general + stricter auth bucket per client IP (from Caddy's X-Forwarded-For). */
+export function ipRateLimiter(deps: Deps, redis: Redis | null) {
+  const general = limiterFor(redis, 'gsm_rl_ip', deps.cfg.IP_RATE_LIMIT_PER_MINUTE);
+  const auth = limiterFor(redis, 'gsm_rl_ip_auth', deps.cfg.IP_AUTH_RATE_LIMIT_PER_MINUTE);
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    if (!LIMITED_PATHS.test(req.path)) return next();
+    const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
+    try {
+      await general.consume(ip);
+      if (AUTH_PATHS.test(req.path)) await auth.consume(ip);
+      next();
+    } catch (rej) {
+      // With Redis down, rate-limiter-flexible falls back to the in-memory insurance limiter,
+      // so a rejection here always means "over the limit".
+      const ms = (rej as { msBeforeNext?: number }).msBeforeNext ?? 60_000;
+      res.setHeader('Retry-After', String(Math.ceil(ms / 1000)));
+      res
+        .status(429)
+        .set(SECURITY_HEADERS)
+        .json({
+          error: 'rate_limited',
+          message: `Too many requests from your address. Wait ${Math.ceil(ms / 1000)} s.`,
+        });
+    }
+  };
+}
+
 export interface AppOptions {
   redis?: Redis | null;
 }
@@ -65,6 +110,11 @@ export function createApp(
     });
     next();
   });
+
+  // Per-IP limits run before authentication and before any database work, so a flood of
+  // unauthenticated requests (bad tokens, link guessing, DCR spam) costs one Redis call each.
+  const ipLimit = ipRateLimiter(deps, opts.redis ?? null);
+  app.use(ipLimit);
 
   app.get('/health', async (_req, res) => {
     const checks: Record<string, boolean> = {};

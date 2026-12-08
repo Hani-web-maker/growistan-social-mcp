@@ -21,6 +21,7 @@ ability to publish under a brand, client media, the audit trail.
 | CSRF / clickjacking on pages                          | HMAC CSRF tokens bound to session + purpose; strict CSP, `frame-ancestors 'none'`; SameSite=Lax HttpOnly cookies, Secure on https                                                                                    | `http/web.ts`                                     |
 | Connect links forwarded or previewed                  | single-use, 24 h; GET only redirects (link previews don't consume it); Page tokens never sent to the browser (encrypted in flow state)                                                                               | `connect-routes.ts`                               |
 | Duplicate posts / double publishing                   | idempotency keys; per-brand advisory lock; worker leases + fencing + checkpoints; unknown outcomes go to `needs_review` instead of retrying blindly                                                                  | `scheduler.md`                                    |
+| Unauthenticated floods (token guessing, DCR spam)     | per-IP limits on `/mcp`, OAuth, sign-in, connect and approve paths, checked before authentication and before any DB work (Redis, in-memory fallback); stricter auth bucket                                           | `ipRateLimiter`                                   |
 | Abuse / runaway agent                                 | per-client rate limit on `/mcp` (Redis); daily caps, min gap, duplicate detection per brand; global kill switch (env or DB)                                                                                          | policy                                            |
 | Tampering with history                                | `audit_log` has triggers rejecting UPDATE/DELETE/TRUNCATE                                                                                                                                                            | migration 001                                     |
 | Secrets in git                                        | `.env` ignored, `.env.example` placeholders only, gitleaks in CI, secrets only in server `.env` / GitHub secrets                                                                                                     | CI                                                |
@@ -28,7 +29,8 @@ ability to publish under a brand, client media, the audit trail.
 
 ## Residual risks (tracked as issues)
 
-- No Postgres row-level security yet (query discipline + tests only).
+- RLS does not stop a fully compromised app process (it holds the `gsm_app` login and can set
+  any scope); see `rls.md`.
 - The generic idempotency wrapper commits its key after the tool's own transaction: a crash
   in between can let a retried non-create tool run twice (create_post is fully transactional).
 - LinkedIn crash during the publish call cannot be reconciled automatically (API restriction):
