@@ -39,7 +39,7 @@ beforeAll(async () => {
   });
   mediaId = (m.media as Array<{ media_id: string }>)[0]!.media_id;
 });
-afterAll(async () => deps.db.end());
+afterAll(async () => deps.close());
 beforeEach(() => {
   deps.clock.now = new Date('2026-12-07T09:00:00Z');
 });
@@ -74,7 +74,7 @@ describe('create_post', () => {
     const c = await createPost(deps, claude, input);
     expect(c.post_id).toBe(a.post_id);
     expect(c.idempotent_replay).toBe(true);
-    const n = await deps.db.query(
+    const n = await deps.owner.query(
       "SELECT count(*)::int AS n FROM posts WHERE idempotency_key = 'key-idem-1'",
     );
     expect(n.rows[0].n).toBe(1);
@@ -92,14 +92,14 @@ describe('create_post', () => {
   });
 
   it('dry_run saves nothing', async () => {
-    const before = await deps.db.query('SELECT count(*)::int AS n FROM posts');
+    const before = await deps.owner.query('SELECT count(*)::int AS n FROM posts');
     const r = await createPost(
       deps,
       claude,
       base({ dry_run: true, when: { type: 'at', local: '2026-12-11T10:00' } }),
     );
     expect(r).toMatchObject({ dry_run: true, would_succeed: true, outcome: 'publish' });
-    const after = await deps.db.query('SELECT count(*)::int AS n FROM posts');
+    const after = await deps.owner.query('SELECT count(*)::int AS n FROM posts');
     expect(after.rows[0].n).toBe(before.rows[0].n);
   });
 
@@ -112,7 +112,7 @@ describe('create_post', () => {
         base({ caption: 'Results guaranteed!', when: { type: 'at', local: '2026-12-12T10:00' } }),
       ),
     ).rejects.toMatchObject({ code: 'policy_blocked' });
-    const a = await deps.db.query(
+    const a = await deps.owner.query(
       "SELECT result FROM audit_log WHERE action = 'post.create' AND result = 'blocked'",
     );
     expect(a.rowCount).toBeGreaterThan(0);
@@ -179,11 +179,11 @@ describe('create_post', () => {
       (await createPost(deps, claude, base({ brand: b, when: { type: 'draft' } }))).status,
     ).toBe('draft');
     await setPaused(deps, claude, b, false);
-    await setGlobalKill(deps.db, true, 'test');
+    await setGlobalKill(deps.owner, true, 'test');
     await expect(createPost(deps, claude, base({ brand: b }))).rejects.toMatchObject({
       code: 'policy_blocked',
     });
-    await setGlobalKill(deps.db, false, 'test');
+    await setGlobalKill(deps.owner, false, 'test');
   });
 
   it('returns rule errors with exact fixes and saves nothing', async () => {
@@ -266,8 +266,8 @@ describe('worker', () => {
       base({ brand: b, media_ids: [], when: { type: 'at', local: '2026-12-07T14:05' } }),
     );
     deps.clock.now = new Date('2026-12-07T09:06:00Z');
-    const w1 = new Publisher(deps, noAlert, async () => undefined);
-    const w2 = new Publisher(deps, noAlert, async () => undefined);
+    const w1 = new Publisher(deps.worker, noAlert, async () => undefined);
+    const w2 = new Publisher(deps.worker, noAlert, async () => undefined);
     const before = deps.mock.published.length;
     await Promise.all([w1.tick(), w2.tick(), w1.tick(), w2.tick()]);
     expect(deps.mock.published.length - before).toBe(1);
@@ -283,15 +283,16 @@ describe('worker', () => {
       claude,
       base({ brand: b, caption: 'boom #fail', when: { type: 'now' } }),
     );
-    const w = new Publisher(deps, noAlert, async () => undefined);
+    const w = new Publisher(deps.worker, noAlert, async () => undefined);
     const times: string[] = [];
     for (const wait of [0, 2, 10, 30]) {
       deps.clock.now = new Date(deps.clock.now.getTime() + wait * 60_000);
       await w.tick();
       const t = (
-        await deps.db.query('SELECT status, next_attempt_at FROM post_targets WHERE post_id = $1', [
-          p.post_id,
-        ])
+        await deps.owner.query(
+          'SELECT status, next_attempt_at FROM post_targets WHERE post_id = $1',
+          [p.post_id],
+        )
       ).rows[0];
       times.push(
         `${t.status}@${t.next_attempt_at ? (new Date(t.next_attempt_at).getTime() - deps.clock.now.getTime()) / 60_000 : '-'}`,
@@ -307,10 +308,10 @@ describe('worker', () => {
       claude,
       base({ brand: b, caption: 'x #authfail', when: { type: 'now' } }),
     );
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     const g = await getPost(deps, claude, String(p.post_id));
     expect((g.targets as Array<{ status: string }>)[0]!.status).toBe('failed');
-    const acc = await deps.db.query(
+    const acc = await deps.owner.query(
       "SELECT status FROM accounts WHERE brand_id = $1 AND platform = 'mock'",
       [b],
     );
@@ -325,12 +326,12 @@ describe('worker', () => {
       base({ brand: b, when: { type: 'at', local: '2026-12-07T15:00' } }),
     );
     deps.clock.now = new Date('2026-12-07T16:30:00Z');
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     const g = await getPost(deps, claude, String(p.post_id));
     expect(g.status).toBe('missed');
     const target = (g.targets as Array<{ target_id: string }>)[0]!.target_id;
     await retryTarget(deps, claude, target);
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     expect((await getPost(deps, claude, String(p.post_id))).status).toBe('published');
   });
 
@@ -338,12 +339,12 @@ describe('worker', () => {
     const b = await makeBrand('worker-e');
     const p = await createPost(deps, claude, base({ brand: b, when: { type: 'now' } }));
     await setPaused(deps, human, b, true, 'client asked');
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     expect((await getPost(deps, claude, String(p.post_id))).status).toBe('scheduled');
     await expect(setPaused(deps, claude, b, false)).rejects.toMatchObject({ code: 'human_pause' });
     await setPaused(deps, human, b, false);
     deps.clock.now = new Date(deps.clock.now.getTime() + 61_000);
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     expect((await getPost(deps, claude, String(p.post_id))).status).toBe('published');
   });
 
@@ -351,13 +352,13 @@ describe('worker', () => {
     const b = await makeBrand('worker-f');
     const p = await createPost(deps, claude, base({ brand: b, when: { type: 'now' } }));
     // Simulate a worker that sent the publish call and died before recording the result.
-    await deps.db.query(
+    await deps.owner.query(
       `UPDATE post_targets SET status = 'publishing', lease_owner = 'dead', lease_until = $2,
          checkpoint = '{"publish_call_at":"2026-12-07T09:00:00Z"}' WHERE post_id = $1`,
       [p.post_id, new Date(deps.clock.now.getTime() - 1000)],
     );
     const before = deps.mock.published.length;
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     expect(deps.mock.published.length).toBe(before);
     const g = await getPost(deps, claude, String(p.post_id));
     expect(g.status).toBe('needs_review');
@@ -367,18 +368,18 @@ describe('worker', () => {
       code: 'confirm_required',
     });
     await retryTarget(deps, claude, target.target_id, true);
-    await new Publisher(deps, noAlert).tick();
+    await new Publisher(deps.worker, noAlert).tick();
     expect((await getPost(deps, claude, String(p.post_id))).status).toBe('published');
   });
 
   it('a crash before the publish call is retried safely', async () => {
     const b = await makeBrand('worker-g');
     const p = await createPost(deps, claude, base({ brand: b, when: { type: 'now' } }));
-    await deps.db.query(
+    await deps.owner.query(
       `UPDATE post_targets SET status = 'publishing', lease_owner = 'dead', lease_until = $2 WHERE post_id = $1`,
       [p.post_id, new Date(deps.clock.now.getTime() - 1000)],
     );
-    const w = new Publisher(deps, noAlert);
+    const w = new Publisher(deps.worker, noAlert);
     await w.tick();
     await w.tick();
     expect((await getPost(deps, claude, String(p.post_id))).status).toBe('published');
@@ -387,9 +388,9 @@ describe('worker', () => {
 
 describe('audit log', () => {
   it('is append-only', async () => {
-    await expect(deps.db.query('UPDATE audit_log SET action = $1', ['x'])).rejects.toThrow(
+    await expect(deps.owner.query('UPDATE audit_log SET action = $1', ['x'])).rejects.toThrow(
       /append-only/,
     );
-    await expect(deps.db.query('DELETE FROM audit_log')).rejects.toThrow(/append-only/);
+    await expect(deps.owner.query('DELETE FROM audit_log')).rejects.toThrow(/append-only/);
   });
 });

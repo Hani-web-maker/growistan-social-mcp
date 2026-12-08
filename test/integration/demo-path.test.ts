@@ -13,7 +13,7 @@ import { setPolicy, upsertBrand } from '../../src/services/brands.js';
 import { importMedia } from '../../src/services/media.js';
 import { createPost, getPost } from '../../src/services/posts.js';
 import { Publisher } from '../../src/worker/publisher.js';
-import { claude, human, jpeg, makeDeps, testEnv, type TestDeps } from '../helpers.js';
+import { claude, human, jpeg, makeDeps, testEnv, type TestDeps, asAdmin } from '../helpers.js';
 
 interface Seen {
   method: string;
@@ -124,15 +124,17 @@ const fetchFn = async (input: string | URL | Request, init?: RequestInit): Promi
 };
 
 async function account(platform: string, remoteId: string, extra: Record<string, unknown> = {}) {
-  return tx(deps.db, (c) =>
-    upsertAccount(c, deps, {
-      brandId,
-      platform,
-      remoteId,
-      displayName: `${platform} acct`,
-      token: `tok-${platform}`,
-      ...extra,
-    }),
+  return asAdmin(() =>
+    tx(deps.db, (c) =>
+      upsertAccount(c, deps, {
+        brandId,
+        platform,
+        remoteId,
+        displayName: `${platform} acct`,
+        token: `tok-${platform}`,
+        ...extra,
+      }),
+    ),
   );
 }
 
@@ -155,9 +157,9 @@ beforeAll(async () => {
     tokenExpiresAt: new Date('2030-01-01T00:00:00Z'),
   });
 });
-afterAll(async () => deps.db.end());
+afterAll(async () => deps.close());
 beforeEach(async () => {
-  await deps.db.query("UPDATE accounts SET status = 'active'");
+  await deps.owner.query("UPDATE accounts SET status = 'active'");
   seen.length = 0;
   overrides = [];
   deps.clock.now = new Date('2026-12-07T09:00:00Z');
@@ -191,7 +193,7 @@ async function scheduleDemo(caption: string, day = 8): Promise<string> {
 describe('demo path: Drive → Facebook + Instagram + LinkedIn', () => {
   it('imports the latest Drive photo, publishes at 10:00 Karachi, and returns live URLs', async () => {
     const postId = await scheduleDemo('Demo post one');
-    const worker = new Publisher(deps, async () => undefined);
+    const worker = new Publisher(deps.worker, async () => undefined);
 
     // Before the time: nothing goes out.
     deps.clock.now = new Date('2026-12-08T04:59:00Z');
@@ -268,7 +270,7 @@ describe('demo path: Drive → Facebook + Instagram + LinkedIn', () => {
     });
     const postId = await scheduleDemo('Demo post two', 10);
     deps.clock.now = new Date('2026-12-10T05:00:05Z');
-    await new Publisher(deps, async () => undefined).tick();
+    await new Publisher(deps.worker, async () => undefined).tick();
     const p = await getPost(deps, claude, postId);
     const byPlatform = Object.fromEntries(
       (p.targets as Array<{ platform: string; status: string }>).map((t) => [t.platform, t.status]),
@@ -279,19 +281,19 @@ describe('demo path: Drive → Facebook + Instagram + LinkedIn', () => {
       linkedin: 'published',
     });
     expect(p.status).toBe('partially_published');
-    const igErr = await deps.db.query(
+    const igErr = await deps.owner.query(
       "SELECT attempts, error_message, error_fix FROM post_targets WHERE post_id = $1 AND platform = 'instagram'",
       [postId],
     );
     expect(igErr.rows[0].error_fix).toMatch(/reconnect/i);
-    const acc = await deps.db.query(
+    const acc = await deps.owner.query(
       "SELECT status FROM accounts WHERE platform = 'instagram' AND brand_id = $1",
       [brandId],
     );
     try {
       expect(acc.rows[0].status).toBe('needs_reconnect');
     } finally {
-      await deps.db.query("UPDATE accounts SET status = 'active' WHERE platform = 'instagram'");
+      await deps.owner.query("UPDATE accounts SET status = 'active' WHERE platform = 'instagram'");
     }
   });
 
@@ -303,8 +305,8 @@ describe('demo path: Drive → Facebook + Instagram + LinkedIn', () => {
     });
     const postId = await scheduleDemo('Demo post three', 12);
     deps.clock.now = new Date('2026-12-12T05:00:05Z');
-    await new Publisher(deps, async () => undefined).tick();
-    const r = await deps.db.query(
+    await new Publisher(deps.worker, async () => undefined).tick();
+    const r = await deps.owner.query(
       "SELECT status, attempts, next_attempt_at FROM post_targets WHERE post_id = $1 AND platform = 'facebook'",
       [postId],
     );
@@ -348,8 +350,8 @@ describe('demo path: Drive → Facebook + Instagram + LinkedIn', () => {
     });
     const postId = await scheduleDemo('Demo post four', 14);
     deps.clock.now = new Date('2026-12-14T05:00:05Z');
-    await new Publisher(deps, async () => undefined).tick();
-    const r = await deps.db.query(
+    await new Publisher(deps.worker, async () => undefined).tick();
+    const r = await deps.owner.query(
       "SELECT status, error_fix FROM post_targets WHERE post_id = $1 AND platform = 'linkedin'",
       [postId],
     );

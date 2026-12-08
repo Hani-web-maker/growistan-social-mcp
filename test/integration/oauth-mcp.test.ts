@@ -35,15 +35,14 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => {
     server = app.listen(port, () => resolve());
   });
-  await deps.db.query('INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)', [
-    sha256Hex(SESSION),
-    'approver@example.com',
-    new Date(Date.now() + 3_600_000),
-  ]);
+  await deps.owner.query(
+    'INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)',
+    [sha256Hex(SESSION), 'approver@example.com', new Date(Date.now() + 3_600_000)],
+  );
 });
 afterAll(async () => {
   await new Promise((r) => server.close(r));
-  await deps.db.end();
+  await deps.close();
 });
 
 const form = (o: Record<string, string>) => ({
@@ -472,7 +471,7 @@ describe('MCP end to end (official client)', () => {
       when: { type: 'now' },
     });
     expect(post.status).toBe('scheduled');
-    await new Publisher(deps, async () => undefined).tick();
+    await new Publisher(deps.worker, async () => undefined).tick();
     const got = await call('get_post', { post_id: post.post_id });
     expect(got.status).toBe('published');
     const targets = got.targets as Array<{ status: string; url: string }>;
