@@ -25,6 +25,7 @@ export interface Storage {
   putPublic(key: string, body: Buffer, mime: string): Promise<string>;
   getPublic(key: string): Promise<Buffer>;
   deletePublic(key: string): Promise<void>;
+  deletePrivate(key: string): Promise<void>;
   publicUrl(key: string): string;
   healthy(): Promise<boolean>;
   /** Stream a private object to a local file (videos never sit whole in memory here). */
@@ -87,6 +88,10 @@ export class S3Storage implements Storage {
 
   async deletePublic(key: string): Promise<void> {
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.S3_BUCKET_PUBLIC, Key: key }));
+  }
+
+  async deletePrivate(key: string): Promise<void> {
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.S3_BUCKET_PRIVATE, Key: key }));
   }
 
   publicUrl(key: string): string {
@@ -170,6 +175,9 @@ export class MemoryStorage implements Storage {
   }
   async deletePublic(key: string): Promise<void> {
     this.pub.delete(key);
+  }
+  async deletePrivate(key: string): Promise<void> {
+    this.priv.delete(key);
   }
   publicUrl(key: string): string {
     return `${this.base}/${key}`;

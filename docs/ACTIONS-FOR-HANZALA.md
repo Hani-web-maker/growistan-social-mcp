@@ -81,7 +81,8 @@ https://developers.facebook.com/docs/permissions
       certificate (NTN / SECP certificate works in Pakistan), and a website on
       `growistan.com` that shows the same business name.
 - [ ] App Dashboard → **Settings → Basic**: Privacy Policy URL
-      `https://growistan.com/privacy`, Terms URL `https://growistan.com/terms`,
+      `https://social.growistan.com/legal/privacy`, Terms URL
+      `https://social.growistan.com/legal/terms`,
       User data deletion → "Data deletion instructions URL"
       `https://social.growistan.com/legal/data-deletion` (the server serves this
       page), app icon 1024×1024, category "Business and pages".
@@ -271,10 +272,21 @@ Source: https://docs.x.com/x-api/getting-started/about-x-api
 
 ## 2. Legal pages (needed by every review above)
 
-- [ ] Publish `https://growistan.com/privacy` and `https://growistan.com/terms`.
-      A draft you can adapt is in `docs/legal/PRIVACY-DRAFT.md` (have it checked
-      by a lawyer; it is not legal advice).
-- [ ] The data-deletion page is served by our server at `/legal/data-deletion`.
+The server serves all three pages, so every review form can use these URLs:
+
+- Privacy policy: `https://social.growistan.com/legal/privacy`
+- Terms: `https://social.growistan.com/legal/terms`
+- Data deletion instructions: `https://social.growistan.com/legal/data-deletion`
+
+- [ ] Set `LEGAL_CONTACT_EMAIL` in `.env` to an address on `growistan.com` that you read
+      (the pages tell people to write there to have their data deleted), and
+      `LEGAL_ENTITY_NAME` if the registered name differs from "Growistan Ventures".
+      `./deploy/update.sh`.
+- [ ] Read the three pages once. They describe what the code does (what is stored, for how
+      long, how deletion works); have them checked by a lawyer if a client asks. The text is
+      in `src/http/legal-routes.ts`.
+- [ ] When someone asks for deletion, run the RUNBOOK row "Delete data on request" within
+      30 days and reply to them.
 
 ## 3. Music for make_video
 

@@ -18,6 +18,7 @@ import type { Caller, Deps } from '../context.js';
 import { buildMcpServer } from '../mcp/server.js';
 import { approveRoutes } from './approve-routes.js';
 import { authRoutes } from './auth-routes.js';
+import { legalRoutes } from './legal-routes.js';
 import { connectRoutes } from './connect-routes.js';
 import { esc, page, SECURITY_HEADERS } from './web.js';
 
@@ -155,6 +156,7 @@ export function createApp(
   app.use(authRoutes(deps, provider));
   app.use(approveRoutes(deps));
   app.use(connectRoutes(deps));
+  app.use(legalRoutes(deps));
 
   if (deps.cfg.ENABLE_MOCK_PLATFORM) {
     app.get('/mock/:id', (req, res) =>

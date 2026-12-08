@@ -102,6 +102,15 @@ const EnvSchema = z.object({
     .regex(/^\d{6}$/)
     .default('202609'),
 
+  /** Shown on /legal/* pages (the privacy policy, terms and data-deletion pages). */
+  LEGAL_ENTITY_NAME: z.string().min(1).max(200).default('Growistan Ventures'),
+  /** Contact address on the legal pages; without it they point to growistan.com. */
+  LEGAL_CONTACT_EMAIL: z
+    .string()
+    .email()
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
+
   /** Engage the global kill switch from the environment (cannot be cleared by Claude). */
   GLOBAL_KILL_SWITCH: bool,
   /** Enables the `mock` platform for demos and end-to-end tests. Never in production. */
