@@ -10,12 +10,18 @@ COPY src ./src
 RUN pnpm build && pnpm prune --prod
 
 FROM node:22-bookworm-slim
-# ffprobe is used to read video metadata.
+# ffmpeg/ffprobe: video conversion and make_video. Fonts for captions, cards and graphics:
+# Inter (Latin) and DejaVu (also Arabic script, so Urdu captions render).
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates tini \
+     fonts-inter fonts-dejavu-core fontconfig \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-ENV NODE_ENV=production
+ENV NODE_ENV=production PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY --from=build /app/node_modules ./node_modules
+# render_graphic: Chromium's headless shell, the revision this playwright-core version expects,
+# with its system libraries. Runs as the unprivileged node user, JavaScript off, offline.
+RUN node node_modules/playwright-core/cli.js install --with-deps --only-shell chromium \
+  && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 USER node

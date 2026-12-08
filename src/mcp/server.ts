@@ -22,6 +22,7 @@ import { formatLocal } from '../lib/time.js';
 import { PolicyPatchSchema } from '../policy/schema.js';
 import { platformAccess } from '../rules/access.js';
 import { compactRules, RULES, RULES_VERSION } from '../rules/platforms.js';
+import { TEMPLATE_HELP } from '../studio/templates.js';
 import { createConnectLink, listAccountsView } from '../services/accounts.js';
 import {
   brandView,
@@ -41,6 +42,8 @@ import {
   listBrandAssets,
   MakeVideoInput,
   makeVideo,
+  RenderGraphicInput,
+  renderGraphic,
   retireBrandAsset,
   UploadBrandAssetInput,
   uploadBrandAsset,
@@ -328,6 +331,20 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     MakeVideoInput.extend({ brand: brandArg, idempotency_key: idem }),
     {},
     (a) => makeVideo(deps, caller, a),
+  );
+
+  tool(
+    'render_graphic',
+    `Draw a branded graphic (PNG, in brand colours with the logo, text auto-fitted, unreadable colour pairs replaced) and add it to the library. size 1:1, 4:5 (default), 9:16 or 16:9. Templates and their fields: ${Object.entries(
+      TEMPLATE_HELP,
+    )
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(
+        ' | ',
+      )}. A carousel returns one image per slide, in order. Returns media_id(s) for create_post.`,
+    RenderGraphicInput.extend({ brand: brandArg, idempotency_key: idem }),
+    { idempotent: true },
+    (a) => renderGraphic(deps, caller, a),
   );
 
   tool(

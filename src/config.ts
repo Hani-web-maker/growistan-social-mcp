@@ -136,6 +136,12 @@ const EnvSchema = z.object({
   VIDEO_MEMORY_MB: z.coerce.number().int().min(256).default(4096),
   /** Scratch directory for conversions (deleted after each job). Default: the OS temp dir. */
   VIDEO_TMP_DIR: optionalString,
+  /** Chromium for render_graphic. Default: Playwright's browser (PLAYWRIGHT_BROWSERS_PATH). */
+  GRAPHICS_CHROMIUM_PATH: optionalString,
+  /** Chromium's own OS sandbox; needs unprivileged user namespaces in the container. */
+  GRAPHICS_SANDBOX: bool,
+  GRAPHICS_TIMEOUT_MS: z.coerce.number().int().min(2000).default(20_000),
+  GRAPHICS_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(2),
 
   SMTP_URL: optionalString,
   ALERT_EMAIL_TO: optionalString,

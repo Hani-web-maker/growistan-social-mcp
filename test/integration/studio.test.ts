@@ -16,10 +16,12 @@ import {
   importDriveFolder,
   listBrandAssets,
   makeVideo,
+  renderGraphic,
   retireBrandAsset,
   uploadBrandAsset,
 } from '../../src/services/studio.js';
 import { StudioWorker } from '../../src/worker/studio.js';
+import { closeGraphics } from '../../src/studio/graphics.js';
 import { tx } from '../../src/db/pool.js';
 import { upsertAccount } from '../../src/services/accounts.js';
 import {
@@ -154,7 +156,10 @@ beforeAll(async () => {
   drive.set('file_v_0000001', await readFile(join(FIX, 'video', 'portrait-4s-silent.mp4')));
   drive.set('file_d_0000001', await jpeg(900, 1600, '#224488'));
 });
-afterAll(async () => deps.close());
+afterAll(async () => {
+  await closeGraphics();
+  await deps.close();
+});
 beforeEach(() => {
   downloads.length = 0;
 });
@@ -718,6 +723,259 @@ describe('least-used selection (#34)', () => {
     ).toBe('invalid_cursor');
     const newest = await listMedia(deps, claude, { brand: 'pick', limit: 50 });
     expect((newest.media as Array<{ times_used: number }>).length).toBe(4);
+  });
+});
+
+describe('render_graphic (#33)', () => {
+  it('draws a template into the library with alt text and tags; the same drawing is stored once', async () => {
+    const p = await photo('#335577', 1600, 1000);
+    const input = {
+      brand: 'studio',
+      template: 'showcase' as const,
+      size: '4:5' as const,
+      fields: { title: 'Open-plan kitchen', location: 'Lahore' },
+      media_ids: [p],
+    };
+    const r = await renderGraphic(deps, claude, input);
+    const m = (
+      r.media as Array<{
+        media_id: string;
+        width: number;
+        height: number;
+        tags: string[];
+        mime: string;
+      }>
+    )[0]!;
+    expect(m).toMatchObject({
+      width: 1080,
+      height: 1350,
+      mime: 'image/png',
+      tags: ['made-graphic', 'showcase'],
+    });
+    const row = await deps.owner.query('SELECT alt_text, source FROM media WHERE id = $1', [
+      m.media_id,
+    ]);
+    expect(row.rows[0].alt_text).toBe('showcase graphic: Open-plan kitchen · Lahore');
+    expect(row.rows[0].source).toMatchObject({
+      type: 'render_graphic',
+      template: 'showcase',
+      size: '4:5',
+    });
+    const again = await renderGraphic(deps, claude, input);
+    expect((again.media as Array<{ media_id: string; deduplicated?: boolean }>)[0]).toMatchObject({
+      media_id: m.media_id,
+      deduplicated: true,
+    });
+    const log = await deps.owner.query(
+      "SELECT detail FROM audit_log WHERE action = 'studio.render_graphic' LIMIT 1",
+    );
+    expect(log.rows[0].detail).toMatchObject({ template: 'showcase', images: 1 });
+  }, 60_000);
+
+  it('a carousel returns one image per slide, in order, with slide photos', async () => {
+    const p = await photo('#775533');
+    const r = await renderGraphic(deps, claude, {
+      brand: 'studio',
+      template: 'carousel',
+      size: '1:1',
+      media_ids: [],
+      fields: {
+        cover: { title: '3 tips' },
+        slides: [
+          { title: 'One', media_id: p },
+          { title: 'Two', body: 'Second' },
+        ],
+      },
+    });
+    const media = r.media as Array<{ media_id: string; filename: string }>;
+    expect(media.map((m) => m.filename)).toEqual([
+      'carousel-1x1-1.png',
+      'carousel-1x1-2.png',
+      'carousel-1x1-3.png',
+    ]);
+    expect(r.next).toContain('carousel');
+  }, 60_000);
+
+  it('explains bad fields, wrong photo counts, videos and missing photos', async () => {
+    const p = await photo('#111111');
+    const e1 = await renderGraphic(deps, claude, {
+      brand: 'studio',
+      template: 'review',
+      size: '4:5',
+      media_ids: [],
+      fields: { text: 'Great', reviewer: 'A', rating: 7 },
+    }).catch((x: unknown) => x);
+    expect(e1).toMatchObject({ code: 'invalid_fields' });
+    expect((e1 as ToolError).fix).toContain('rating 1-5');
+    expect(
+      await code(
+        renderGraphic(deps, claude, {
+          brand: 'studio',
+          template: 'before_after',
+          size: '4:5',
+          media_ids: [p],
+          fields: {},
+        }),
+      ),
+    ).toBe('wrong_photo_count');
+    expect(
+      await code(
+        renderGraphic(deps, claude, {
+          brand: 'studio',
+          template: 'faq',
+          size: '4:5',
+          media_ids: [p],
+          fields: { question: 'Q?', answer: 'A.' },
+        }),
+      ),
+    ).toBe('wrong_photo_count');
+    const v = await deps.owner.query(
+      "SELECT id FROM media WHERE brand_id = $1 AND kind = 'video' LIMIT 1",
+      [brandId],
+    );
+    expect(
+      await code(
+        renderGraphic(deps, claude, {
+          brand: 'studio',
+          template: 'showcase',
+          size: '4:5',
+          media_ids: [v.rows[0].id],
+          fields: { title: 'x' },
+        }),
+      ),
+    ).toBe('not_an_image');
+    expect(
+      await code(
+        renderGraphic(deps, claude, {
+          brand: 'studio',
+          template: 'showcase',
+          size: '4:5',
+          media_ids: ['00000000-0000-4000-8000-000000000999'],
+          fields: { title: 'x' },
+        }),
+      ),
+    ).toBe('media_not_found');
+    const dry = await renderGraphic(deps, claude, {
+      brand: 'studio',
+      template: 'faq',
+      size: '4:5',
+      media_ids: [],
+      fields: { question: 'Q?', answer: 'A.' },
+      dry_run: true,
+    });
+    expect(dry).toMatchObject({ dry_run: true, images: 1 });
+  });
+});
+
+describe('studio worker failure paths', () => {
+  const spec = async () => {
+    const a = await photo('#445566');
+    const b = await photo('#665544');
+    return {
+      brand: 'studio',
+      preset: '15s' as const,
+      aspect: '1:1' as const,
+      draft: true,
+      transition: 'none' as const,
+      watermark: false,
+      keep_clip_audio: true,
+      intro: false as const,
+      outro: false as const,
+      scenes: [{ media_id: a }, { media_id: b }],
+    };
+  };
+
+  it('a storage outage releases the job for a retry instead of failing it', async () => {
+    const r = await makeVideo(deps, claude, await spec());
+    const orig = deps.storage.getPrivateToFile.bind(deps.storage);
+    deps.storage.getPrivateToFile = async () => {
+      throw new Error('storage unreachable');
+    };
+    try {
+      await new StudioWorker(deps.worker).tick();
+    } finally {
+      deps.storage.getPrivateToFile = orig;
+    }
+    const row = await deps.owner.query(
+      'SELECT status, lease_owner, lease_until, error_message FROM studio_jobs WHERE id = $1',
+      [r.job_id],
+    );
+    expect(row.rows[0]).toMatchObject({ status: 'pending', lease_owner: null });
+    expect(row.rows[0].error_message).toContain('storage unreachable');
+    expect(row.rows[0].lease_until.getTime()).toBeGreaterThan(deps.clock.now.getTime());
+    const view = await getStudioJob(deps, claude, { brand: 'studio', job_id: r.job_id as string });
+    expect(view).toMatchObject({
+      status: 'queued',
+      last_error: expect.stringContaining('storage unreachable'),
+    });
+    // Not due before the retry time; due after it, and then it finishes.
+    expect(await new StudioWorker(deps.worker).tick()).toBe(0);
+    deps.clock.now = new Date(deps.clock.now.getTime() + 3 * 60_000);
+    expect(await new StudioWorker(deps.worker).tick()).toBe(1);
+    deps.clock.now = new Date('2026-12-07T09:00:00Z');
+    expect(
+      (await getStudioJob(deps, claude, { brand: 'studio', job_id: r.job_id as string })).status,
+    ).toBe('ready');
+  }, 120_000);
+
+  it('a worker that lost its lease writes nothing and removes its upload', async () => {
+    const r = await makeVideo(deps, claude, { ...(await spec()), aspect: '4:5' as const });
+    const before = new Set(deps.storage.priv.keys());
+    const orig = deps.storage.putPrivateFile.bind(deps.storage);
+    deps.storage.putPrivateFile = async (key, path, mime) => {
+      await orig(key, path, mime);
+      // Meanwhile the lease ran out and another worker took the job.
+      await deps.owner.query("UPDATE studio_jobs SET lease_owner = 'studio:other' WHERE id = $1", [
+        r.job_id,
+      ]);
+    };
+    try {
+      await new StudioWorker(deps.worker).tick();
+    } finally {
+      deps.storage.putPrivateFile = orig;
+    }
+    const row = await deps.owner.query('SELECT status, media_id FROM studio_jobs WHERE id = $1', [
+      r.job_id,
+    ]);
+    expect(row.rows[0]).toEqual({ status: 'pending', media_id: null });
+    expect([...deps.storage.priv.keys()].filter((k) => !before.has(k))).toEqual([]);
+    await deps.owner.query(
+      "UPDATE studio_jobs SET status = 'failed', error_code = 'test' WHERE id = $1",
+      [r.job_id],
+    );
+  }, 120_000);
+
+  it('a job that keeps crashing fails for good after three claims', async () => {
+    const r = await makeVideo(deps, claude, { ...(await spec()), aspect: '16:9' as const });
+    await deps.owner.query(
+      "UPDATE studio_jobs SET attempts = 3, lease_owner = 'studio:dead', lease_until = now() - interval '1 minute' WHERE id = $1",
+      [r.job_id],
+    );
+    deps.clock.now = new Date();
+    await new StudioWorker(deps.worker).tick();
+    deps.clock.now = new Date('2026-12-07T09:00:00Z');
+    expect(
+      await getStudioJob(deps, claude, { brand: 'studio', job_id: r.job_id as string }),
+    ).toMatchObject({ status: 'failed', code: 'studio_job_failed' });
+  });
+
+  it('an import whose Drive access was revoked stops with the reconnect fix', async () => {
+    const r = await importDriveFolder(deps, claude, {
+      brand: 'studio',
+      path: 'Social/Projects',
+      recursive: false,
+      max_files: 5,
+      tags: [],
+      auto_tags: false,
+    });
+    await deps.owner.query(
+      "UPDATE accounts SET status = 'needs_reconnect' WHERE platform = 'google_drive'",
+    );
+    await new StudioWorker(deps.worker).tick();
+    await deps.owner.query("UPDATE accounts SET status = 'active' WHERE platform = 'google_drive'");
+    expect(
+      await getStudioJob(deps, claude, { brand: 'studio', job_id: r.job_id as string }),
+    ).toMatchObject({ status: 'failed', code: 'drive_not_connected' });
   });
 });
 

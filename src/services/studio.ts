@@ -8,7 +8,18 @@ import { audit, many, one, type BrandRow } from '../db/repo.js';
 import { asActor } from '../db/scope.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
+import sharp from 'sharp';
 import { probe } from '../media/process.js';
+import { renderPages } from '../studio/graphics.js';
+import {
+  pages,
+  SIZES,
+  TEMPLATE_FIELDS,
+  TEMPLATE_HELP,
+  TEMPLATE_NAMES,
+  TEMPLATE_PHOTOS,
+  type TemplateName,
+} from '../studio/templates.js';
 import {
   AUDIO_MIME,
   audioFormatOf,
@@ -25,6 +36,7 @@ import {
   mediaView,
   readSource,
   requireMedia,
+  storeOne,
   type MediaRow,
 } from './media.js';
 
@@ -452,8 +464,16 @@ export async function makeVideo(
   return asActor(caller.actor, async () => {
     const brand = await requireBrand(deps, caller, input.brand);
     await requireWritable(deps, brand.id);
-    const { brand: _b, dry_run: dryRun, ...rest } = input;
+    // Only the video's own fields form the spec (and its hash): not the brand, dry_run or the
+    // idempotency key the MCP layer adds.
+    const {
+      brand: _b,
+      dry_run: dryRun,
+      idempotency_key: _k,
+      ...rest
+    } = input as typeof input & { idempotency_key?: string };
     void _b;
+    void _k;
     const spec = MakeVideoSpecSchema.parse(rest);
     const notes: string[] = [];
 
@@ -701,5 +721,194 @@ export async function getStudioJob(
         'Check the job_id.',
       );
     return jobOut(deps, job);
+  });
+}
+
+// ---------------- render_graphic ----------------
+
+export const RenderGraphicInput = z.object({
+  brand: z.string().min(1).max(100),
+  template: z.enum(TEMPLATE_NAMES as [TemplateName, ...TemplateName[]]),
+  size: z.enum(['1:1', '4:5', '9:16', '16:9']).default('4:5'),
+  fields: z
+    .record(z.string(), z.unknown())
+    .describe('The template’s fields (see the tool description).'),
+  media_ids: z
+    .array(z.string().uuid())
+    .max(2)
+    .default([])
+    .describe('Library photos for templates that take them (carousel: per slide instead).'),
+  dry_run: z.boolean().optional(),
+});
+
+async function photoUri(
+  deps: Deps,
+  m: MediaRow,
+  box: { width: number; height: number },
+): Promise<string> {
+  const body = await deps.storage.getPrivate(m.storage_key);
+  // Re-encoded by us: Chromium only ever decodes a JPEG we made.
+  const jpg = await sharp(body, { limitInputPixels: 100_000_000 })
+    .rotate()
+    .resize(box.width, box.height, { fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#FFFFFF' })
+    .jpeg({ quality: 86, mozjpeg: true })
+    .toBuffer();
+  return `data:image/jpeg;base64,${jpg.toString('base64')}`;
+}
+
+function fieldError(template: string, issues: z.ZodIssue[]): ToolError {
+  const list = issues.map((i) => `${i.path.join('.') || 'fields'}: ${i.message}`).join('; ');
+  return new ToolError(
+    'invalid_fields',
+    `Fields for "${template}" are not valid: ${list}.`,
+    `${template} takes: ${TEMPLATE_HELP[template as TemplateName]}.`,
+  );
+}
+
+function altText(template: TemplateName, f: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const walk = (v: unknown) => {
+    if (typeof v === 'string') parts.push(v);
+    else if (typeof v === 'number') parts.push(String(v));
+    else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object')
+      Object.entries(v).forEach(([k, x]) => k !== 'media_id' && walk(x));
+  };
+  walk(f);
+  return `${template.replace('_', ' ')} graphic: ${parts.join(' · ')}`.slice(0, 1000);
+}
+
+export async function renderGraphic(
+  deps: Deps,
+  caller: Caller,
+  input: z.infer<typeof RenderGraphicInput>,
+): Promise<Record<string, unknown>> {
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    await requireWritable(deps, brand.id);
+    const parsed = TEMPLATE_FIELDS[input.template].safeParse(input.fields);
+    if (!parsed.success) throw fieldError(input.template, parsed.error.issues);
+    const fields = parsed.data as Record<string, unknown>;
+
+    const [min, max] = TEMPLATE_PHOTOS[input.template];
+    if (input.media_ids.length < min || input.media_ids.length > max) {
+      throw new ToolError(
+        'wrong_photo_count',
+        `"${input.template}" takes ${min === max ? min : `${min} to ${max}`} photo(s) in media_ids; you passed ${input.media_ids.length}.`,
+        input.template === 'carousel'
+          ? 'Give each slide its own media_id instead.'
+          : `${input.template} takes: ${TEMPLATE_HELP[input.template]}.`,
+      );
+    }
+    const slides = (fields.slides as Array<{ media_id?: string }> | undefined) ?? [];
+    const ids = [...input.media_ids, ...slides.flatMap((s) => (s.media_id ? [s.media_id] : []))];
+    const rows = await requireMedia(deps, brand.id, [...new Set(ids)]);
+    const notImage = rows.find((r) => r.kind !== 'image');
+    if (notImage) {
+      throw new ToolError(
+        'not_an_image',
+        `Media ${notImage.id} is a video; graphics use photos.`,
+        'Pick a photo (list_media kind="image").',
+      );
+    }
+    const kit = brand.brand_kit as { colors?: Record<string, string> };
+    const profile = brand.profile as { phone?: string; website?: string };
+    const palette = paletteFor(kit.colors ?? {});
+    if (input.dry_run) {
+      return {
+        dry_run: true,
+        template: input.template,
+        size: input.size,
+        images: input.template === 'carousel' ? slides.length + (fields.cover ? 1 : 0) : 1,
+        ...(palette.notes.length ? { notes: palette.notes } : {}),
+      };
+    }
+
+    const box = SIZES[input.size];
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const uri = new Map<string, string>();
+    for (const id of new Set(ids)) uri.set(id, await photoUri(deps, byId.get(id)!, box));
+    const logo = await findLogo(deps, brand);
+    const logoUri = logo
+      ? `data:image/png;base64,${(
+          await sharp(await deps.storage.getPrivate(logo.storage_key))
+            .resize(480, 240, { fit: 'inside', withoutEnlargement: true })
+            .png()
+            .toBuffer()
+        ).toString('base64')}`
+      : undefined;
+    const contact =
+      profile.website?.replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '') ?? profile.phone;
+    const pageFields =
+      input.template === 'carousel'
+        ? {
+            ...fields,
+            slides: (
+              fields.slides as Array<{ title: string; body?: string; media_id?: string }>
+            ).map((s) => ({ ...s, ...(s.media_id ? { photo: uri.get(s.media_id) } : {}) })),
+          }
+        : fields;
+    const html = pages(input.template, pageFields, {
+      size: input.size,
+      palette,
+      brand: {
+        name: brand.name,
+        ...(contact ? { contact } : {}),
+        ...(logoUri ? { logo: logoUri } : {}),
+      },
+      photos: input.media_ids.map((id) => uri.get(id)!),
+    });
+    const drawn = await renderPages(html, input.size, {
+      ...(deps.cfg.GRAPHICS_CHROMIUM_PATH
+        ? { executablePath: deps.cfg.GRAPHICS_CHROMIUM_PATH }
+        : {}),
+      sandbox: deps.cfg.GRAPHICS_SANDBOX,
+      timeoutMs: deps.cfg.GRAPHICS_TIMEOUT_MS,
+      concurrency: deps.cfg.GRAPHICS_CONCURRENCY,
+    });
+    const alt = altText(input.template, fields);
+    const media: Record<string, unknown>[] = [];
+    for (const [i, d] of drawn.entries()) {
+      media.push(
+        await storeOne(
+          deps,
+          caller,
+          brand.id,
+          {
+            body: d.png,
+            source: {
+              type: 'render_graphic',
+              template: input.template,
+              size: input.size,
+              ...(drawn.length > 1 ? { slide: i + 1 } : {}),
+            },
+            filename: `${input.template}-${input.size.replace(':', 'x')}${drawn.length > 1 ? `-${i + 1}` : ''}.png`,
+          },
+          ['made-graphic', input.template.replace('_', '-')],
+          alt,
+        ),
+      );
+    }
+    const notes = [...palette.notes];
+    const shrunk = Math.min(...drawn.map((d) => d.fit));
+    if (shrunk < 1) notes.push(`Text was shrunk to ${Math.round(shrunk * 100)}% to fit.`);
+    if (!logo) notes.push('No logo for this brand (upload_brand_asset kind="logo").');
+    await audit(deps.db, {
+      brandId: brand.id,
+      actor: caller.actor,
+      action: 'studio.render_graphic',
+      target: String(media[0]!.media_id),
+      result: 'ok',
+      detail: { template: input.template, size: input.size, images: media.length },
+    });
+    return {
+      media,
+      ...(notes.length ? { notes } : {}),
+      next:
+        drawn.length > 1
+          ? 'Post the media_ids together, in this order, as a carousel.'
+          : 'Use media_id in create_post.',
+    };
   });
 }

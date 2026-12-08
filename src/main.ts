@@ -1,5 +1,6 @@
 import { bootstrap } from './bootstrap.js';
 import { createApp } from './http/app.js';
+import { closeGraphics } from './studio/graphics.js';
 
 const rt = await bootstrap();
 const { app } = createApp(rt.deps, { redis: rt.redis });
@@ -19,6 +20,7 @@ async function stop(signal: string): Promise<void> {
   rt.deps.log.info({ signal }, 'shutting down');
   server.close();
   setTimeout(() => process.exit(1), 25_000).unref();
+  await closeGraphics().catch(() => undefined);
   await rt.close();
   process.exit(0);
 }

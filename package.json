@@ -34,6 +34,7 @@
     "nodemailer": "^10.6.4",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
+    "playwright-core": "1.63.0",
     "rate-limiter-flexible": "^11.7.1",
     "sharp": "^0.35.6",
     "undici": "^8.14.1",

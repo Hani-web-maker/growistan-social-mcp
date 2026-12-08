@@ -380,3 +380,90 @@ describe('worker loop and maintenance', () => {
     expect(lines.join()).toContain('Subject');
   });
 });
+
+describe('media studio through MCP (#32, #33, #34)', () => {
+  it('lists the studio tools with the right hints', async () => {
+    const { tools } = await client.listTools();
+    const by = new Map(tools.map((t) => [t.name, t]));
+    for (const name of [
+      'upload_brand_asset',
+      'list_brand_assets',
+      'retire_brand_asset',
+      'make_video',
+      'render_graphic',
+      'import_drive_folder',
+      'get_studio_job',
+    ])
+      expect(by.has(name), name).toBe(true);
+    expect(by.get('get_studio_job')!.annotations?.readOnlyHint).toBe(true);
+    expect(by.get('make_video')!.inputSchema.properties).toHaveProperty('idempotency_key');
+    expect(by.get('render_graphic')!.description).toContain('before_after');
+  });
+
+  it('uploads licensed music, plans and queues a video, draws a graphic, and picks least-used media', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const { join } = await import('node:path');
+    const mp3 = await readFile(join(import.meta.dirname, '..', 'fixtures', 'audio', 'tone-8s.mp3'));
+    const noLicence = await call('upload_brand_asset', {
+      brand: 'tools-brand',
+      kind: 'music',
+      name: 'Tone',
+      source: { type: 'base64', data: mp3.toString('base64') },
+    });
+    expect(noLicence).toMatchObject({ error: true, body: { error: 'licence_required' } });
+    const up = await call('upload_brand_asset', {
+      brand: 'tools-brand',
+      kind: 'music',
+      name: 'Tone',
+      source: { type: 'base64', data: mp3.toString('base64') },
+      licence: { note: 'Generated test tone, no rights needed' },
+      idempotency_key: 'music-upload-0001',
+    });
+    expect(up.error, JSON.stringify(up.body)).toBe(false);
+    const assetId = up.body.asset.asset_id as string;
+
+    const plan = await call('make_video', {
+      brand: 'tools-brand',
+      scenes: [{ media_id: mediaId, caption: 'Hello' }, { media_id: mediaId }],
+      music: { asset_id: assetId },
+      dry_run: true,
+    });
+    expect(plan.error, JSON.stringify(plan.body)).toBe(false);
+    expect(plan.body.plan.duration_s).toBe(15);
+    const queued = await call('make_video', {
+      brand: 'tools-brand',
+      draft: true,
+      scenes: [{ media_id: mediaId }, { media_id: mediaId }],
+      idempotency_key: 'video-0001',
+    });
+    expect(queued.body.status, JSON.stringify(queued.body)).toBe('queued');
+    const job = await call('get_studio_job', { brand: 'tools-brand', job_id: queued.body.job_id });
+    expect(job.body.status).toBe('queued');
+    const replay = await call('make_video', {
+      brand: 'tools-brand',
+      draft: true,
+      scenes: [{ media_id: mediaId }, { media_id: mediaId }],
+      idempotency_key: 'video-0001',
+    });
+    expect(replay.body).toMatchObject({ job_id: queued.body.job_id, idempotent_replay: true });
+
+    const g = await call('render_graphic', {
+      brand: 'tools-brand',
+      template: 'stat',
+      size: '1:1',
+      fields: { value: '250+', label: 'kitchens fitted' },
+    });
+    expect(g.error, JSON.stringify(g.body)).toBe(false);
+    expect(g.body.media[0]).toMatchObject({ kind: 'image', width: 1080, height: 1080 });
+
+    const least = await call('list_media', { brand: 'tools-brand', order: 'least_used' });
+    expect(least.body.media[0]).toHaveProperty('times_used');
+    const drive = await call('import_drive_folder', {
+      brand: 'tools-brand',
+      path: 'Social/Photos',
+    });
+    expect(drive.body.error).toBe('drive_not_connected');
+    const { closeGraphics } = await import('../../src/studio/graphics.js');
+    await closeGraphics();
+  }, 60_000);
+});
