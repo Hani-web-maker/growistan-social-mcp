@@ -100,11 +100,14 @@ jobs:
           test "$(curl $R -o /dev/null -w '%{http_code}' -X POST https://social.localhost/mcp)" = 401
           test "$(curl $R -o /dev/null -w '%{http_code}' -X PUT https://media.localhost/x)" = 405
           docker compose ps
-      - name: Media studio inside the image (Chromium as the node user, fonts, ffmpeg render)
+      - name: Media studio inside the image (Chromium as the node user, fonts, ffmpeg filters)
         run: |
           docker compose exec -T app node --input-type=module -e "
             const { renderPages, closeGraphics } = await import('/app/dist/studio/graphics.js');
-            const [p] = await renderPages(['<!doctype html><meta charset=utf-8><body style=\"font:60px Inter\">Growistan نیا رنگ</body>'], '1:1', { sandbox: false, timeoutMs: 30000, concurrency: 1 });
+            const { pages } = await import('/app/dist/studio/templates.js');
+            const { paletteFor } = await import('/app/dist/studio/color.js');
+            const html = pages('announcement', { headline: 'Growistan نیا رنگ، نئی شروعات' }, { size: '1:1', palette: paletteFor({ primary: '#0B6E4F' }), brand: { name: 'Growistan' }, photos: [] });
+            const [p] = await renderPages(html, '1:1', { sandbox: false, timeoutMs: 30000, concurrency: 1 });
             if (p.png.length < 5000) throw new Error('blank render');
             await closeGraphics();
             console.log('graphics ok', p.png.length);"

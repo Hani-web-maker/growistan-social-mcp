@@ -21,6 +21,8 @@ export interface GraphicsOptions {
 }
 
 const IDLE_CLOSE_MS = 60_000;
+/** Renders allowed to wait for a slot; beyond this the caller is told to try again. */
+const MAX_WAITING = 20;
 /** Smallest auto-fit scale (45 % of the template's size) before the text is refused. */
 const MIN_FIT = 0.45;
 
@@ -37,7 +39,7 @@ const waiting: Array<() => void> = [];
 
 async function getBrowser(o: GraphicsOptions): Promise<Browser> {
   if (!browser) {
-    browser = chromium
+    const launched: Promise<Browser> = chromium
       .launch({
         ...(o.executablePath ? { executablePath: o.executablePath } : {}),
         chromiumSandbox: o.sandbox,
@@ -52,14 +54,22 @@ async function getBrowser(o: GraphicsOptions): Promise<Browser> {
           '--font-render-hinting=none',
         ],
       })
+      .then((b) => {
+        // A crashed browser must not stay cached: the next render starts a new one.
+        b.on('disconnected', () => {
+          if (browser === launched) browser = null;
+        });
+        return b;
+      })
       .catch((err: unknown) => {
-        browser = null;
+        if (browser === launched) browser = null;
         throw new ToolError(
           'graphics_unavailable',
           `The graphics renderer could not start (${(err as Error).message.split('\n')[0]}).`,
           'Tell a Growistan admin: Chromium is missing or cannot start on the server (RUNBOOK: graphics).',
         );
       });
+    browser = launched;
   }
   return browser;
 }
@@ -74,7 +84,16 @@ export async function closeGraphics(): Promise<void> {
 }
 
 async function slot(o: GraphicsOptions): Promise<() => void> {
-  if (active >= o.concurrency) await new Promise<void>((r) => waiting.push(r));
+  if (active >= o.concurrency) {
+    if (waiting.length >= MAX_WAITING) {
+      throw new ToolError(
+        'graphics_busy',
+        'The graphics renderer is busy with other images.',
+        'Try again in a minute.',
+      );
+    }
+    await new Promise<void>((r) => waiting.push(r));
+  }
   active += 1;
   if (idle) clearTimeout(idle);
   return () => {
@@ -102,7 +121,7 @@ export interface RenderedPage {
  */
 export const AUTO_FIT = `(min) => {
   const els = [...document.querySelectorAll('.fit')];
-  const page = document.querySelector('.page');
+  const page = document.querySelector('.page') || document.body;
   // Sideways: any element (a long word). Downwards: only boxes whose height the layout fixes
   // (.grow); other text sets its own height, and the page check below catches it. (A heading's
   // glyphs overhang its tight line box by a few pixels; that is not overflow.)

@@ -6,6 +6,7 @@
  * After an intended design change: UPDATE_GRAPHICS_BASELINES=1 pnpm vitest run studio-graphics
  * and review the new PNGs in the diff.
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -309,5 +310,35 @@ describe('failures', () => {
       ),
     );
     expect(results.every((r) => r.length === 1)).toBe(true);
+  }, 120_000);
+});
+
+describe('resilience', () => {
+  it('starts a new browser after the old one crashed', async () => {
+    await renderPages(html('stat', '1:1'), '1:1', OPTS);
+    // Kill the shared browser behind the module's back, as a crash would (only our own
+    // children: other test files may be drawing at the same time).
+    const kids = execFileSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8' })
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+    expect(kids.length).toBeGreaterThan(0);
+    for (const pid of kids) process.kill(Number(pid), 'SIGKILL');
+    await new Promise((r) => setTimeout(r, 500));
+    const [d] = await renderPages(html('stat', '1:1'), '1:1', OPTS);
+    expect(d!.png.length).toBeGreaterThan(1000);
+  }, 60_000);
+
+  it('refuses work beyond the waiting limit instead of queueing without end', async () => {
+    const all = await Promise.allSettled(
+      Array.from({ length: 30 }, () =>
+        renderPages(html('faq', '1:1'), '1:1', { ...OPTS, concurrency: 1 }),
+      ),
+    );
+    const busy = all.filter(
+      (r) => r.status === 'rejected' && (r.reason as ToolError).code === 'graphics_busy',
+    );
+    expect(busy.length).toBe(30 - 1 - 20);
+    expect(all.filter((r) => r.status === 'fulfilled').length).toBe(21);
   }, 120_000);
 });

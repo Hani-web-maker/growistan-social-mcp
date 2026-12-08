@@ -77,6 +77,11 @@ async function fetchFn(input: string | URL | Request): Promise<Response> {
           { id: 'file_c_0000001', name: 'copy of site-visit.jpg', mimeType: 'image/jpeg' },
           { id: 'file_bad_000001', name: 'broken.jpg', mimeType: 'image/jpeg' },
           { id: 'file_v_0000001', name: 'walkthrough.mp4', mimeType: 'video/mp4' },
+          {
+            id: 'file_doc_000001',
+            name: 'Caption ideas',
+            mimeType: 'application/vnd.google-apps.document',
+          },
         ],
       });
     }
@@ -444,6 +449,28 @@ describe('make_video', () => {
     );
   });
 
+  it('music retired or out of licence after the request is not used by the worker', async () => {
+    await uploadBrandAsset(deps, claude, {
+      brand: 'studio',
+      kind: 'music',
+      name: 'Tune',
+      source: b64(music),
+      licence: { ...LICENCE, expires_on: '2027-12-31' },
+    });
+    const r = await makeVideo(deps, claude, { ...request(), preset: '60s' });
+    expect(r.status).toBe('queued');
+    // The licence runs out before the worker gets to it (e.g. a retry after an outage).
+    deps.clock.now = new Date('2028-01-02T00:00:00Z');
+    try {
+      expect(await new StudioWorker(deps.worker).tick()).toBe(1);
+    } finally {
+      deps.clock.now = new Date('2026-12-07T09:00:00Z');
+    }
+    const j = await getStudioJob(deps, claude, { brand: 'studio', job_id: r.job_id as string });
+    expect(j).toMatchObject({ status: 'failed', code: 'licence_expired' });
+    expect(String(j.message)).toContain('Tune');
+  }, 120_000);
+
   it('refuses media from another brand and plans that do not fit', async () => {
     await upsertBrand(deps, claude, { slug: 'other2', name: 'Other 2', timezone: 'Europe/London' });
     expect(
@@ -563,10 +590,11 @@ describe('Drive folder import (#34)', () => {
     const j = await getStudioJob(deps, claude, { brand: 'studio', job_id: r.job_id as string });
     expect(j.status).toBe('ready');
     expect(j.result).toMatchObject({
-      listed: 6,
+      listed: 7,
       imported: 4,
       duplicates: 1,
       already_imported: 0,
+      not_media: 1,
       failed: 1,
       folders: 2,
       truncated: false,
@@ -593,6 +621,7 @@ describe('Drive folder import (#34)', () => {
     });
 
     // Again: everything is already there, nothing is downloaded. A finished import does not block a new one.
+    expect(downloads).not.toContain('file_doc_000001'); // a Google Doc is never downloaded
     downloads.length = 0;
     const again = await importDriveFolder(deps, claude, {
       brand: 'studio',
@@ -794,7 +823,38 @@ describe('render_graphic (#33)', () => {
       'carousel-1x1-3.png',
     ]);
     expect(r.next).toContain('carousel');
+    const alts = await deps.owner.query(
+      'SELECT id, alt_text FROM media WHERE id = ANY($1::uuid[])',
+      [media.map((m) => m.media_id)],
+    );
+    const alt = new Map(alts.rows.map((x: { id: string; alt_text: string }) => [x.id, x.alt_text]));
+    expect(media.map((m) => alt.get(m.media_id))).toEqual([
+      'carousel graphic: 3 tips',
+      'carousel graphic: One',
+      'carousel graphic: Two · Second',
+    ]);
   }, 60_000);
+
+  it('a stored photo that cannot be decoded is a clear error, not an internal one', async () => {
+    const p = await photo('#224466');
+    const key = await deps.owner.query('SELECT storage_key FROM media WHERE id = $1', [p]);
+    const k = key.rows[0].storage_key as string;
+    const good = deps.storage.priv.get(k)!;
+    deps.storage.priv.set(k, { ...good, body: Buffer.from('not an image at all') });
+    try {
+      const e = await renderGraphic(deps, claude, {
+        brand: 'studio',
+        template: 'showcase',
+        size: '4:5',
+        media_ids: [p],
+        fields: { title: 'x' },
+      }).catch((x: unknown) => x);
+      expect(e).toBeInstanceOf(ToolError);
+      expect(e).toMatchObject({ code: 'unsupported_media' });
+    } finally {
+      deps.storage.priv.set(k, good);
+    }
+  });
 
   it('explains bad fields, wrong photo counts, videos and missing photos', async () => {
     const p = await photo('#111111');

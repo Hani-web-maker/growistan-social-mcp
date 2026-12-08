@@ -30,6 +30,8 @@ const RETRY_AFTER_MS = 2 * 60_000;
 /** Drive import extends its lease as it goes; a stuck import is retried after this. */
 const IMPORT_LEASE_MS = 10 * 60_000;
 const MAX_FOLDERS = 200;
+/** Google Docs, Sheets, Slides, Forms, shortcuts: Drive's own types, not downloadable files. */
+const GOOGLE_NATIVE = 'application/vnd.google-apps.';
 
 class LeaseLost extends Error {}
 
@@ -139,6 +141,20 @@ export class StudioWorker {
     const logo = s.logo ? await this.deps.storage.getPrivate(s.logo.storage_key) : undefined;
     let music: { file: string; fmt: NonNullable<ReturnType<typeof audioFormatOf>> } | undefined;
     if (s.music) {
+      // Retired, or its licence ran out, since the request (e.g. a retry hours later).
+      const usable = await this.deps.db.query(
+        `SELECT 1 FROM brand_assets
+          WHERE id = $1 AND brand_id = $2 AND retired_at IS NULL
+            AND (licence->>'expires_on' IS NULL OR licence->>'expires_on' >= $3)`,
+        [s.music.asset_id, job.brand_id, this.deps.now().toISOString().slice(0, 10)],
+      );
+      if (usable.rowCount === 0) {
+        throw new ToolError(
+          'licence_expired',
+          `The music "${s.music.name}" was retired or its licence ended after this video was requested.`,
+          'Call make_video again with other music (list_brand_assets kind="music") or without music.',
+        );
+      }
       const body = await this.deps.storage.getPrivate(s.music.storage_key);
       const fmt = audioFormatOf(body.subarray(0, 16));
       if (!fmt)
@@ -251,7 +267,16 @@ export class StudioWorker {
       this.deps.cfg.MEDIA_MAX_IMAGE_BYTES,
       this.deps.cfg.MEDIA_MAX_VIDEO_BYTES,
     );
-    const p = { listed: 0, imported: 0, duplicates: 0, already_imported: 0, failed: 0, folders: 0 };
+    const p = {
+      listed: 0,
+      imported: 0,
+      duplicates: 0,
+      already_imported: 0,
+      not_media: 0,
+      failed: 0,
+      folders: 0,
+      folders_skipped: 0,
+    };
     const failures: Array<{ name: string; error: string }> = [];
     const queue: Array<{ id: string; path: string[] }> = [{ id: s.folder_id, path: [] }];
     let budget = s.max_files;
@@ -267,8 +292,14 @@ export class StudioWorker {
         const files: DriveFile[] = [];
         for (const f of page.files) {
           if (f.mimeType === FOLDER_MIME) {
-            if (s.recursive && p.folders + queue.length < MAX_FOLDERS)
+            if (!s.recursive) continue;
+            if (p.folders + queue.length < MAX_FOLDERS)
               queue.push({ id: f.id, path: [...folder.path, f.name] });
+            else p.folders_skipped += 1;
+          } else if (f.mimeType.startsWith(GOOGLE_NATIVE)) {
+            // Docs, Sheets, shortcuts…: Drive cannot download them as files; not media anyway.
+            p.listed += 1;
+            p.not_media += 1;
           } else files.push(f);
         }
         p.listed += files.length;
@@ -339,13 +370,19 @@ export class StudioWorker {
     }
     if (queue.length) truncated = true; // folders left
 
+    const notes = [
+      ...(truncated ? [`Stopped at max_files=${s.max_files}; run it again to continue.`] : []),
+      ...(p.folders_skipped
+        ? [
+            `More than ${MAX_FOLDERS} folders: ${p.folders_skipped} were not opened. Import those subfolders on their own (folder_id or path).`,
+          ]
+        : []),
+    ];
     const result = {
       ...p,
       failures,
       truncated,
-      ...(truncated
-        ? { note: `Stopped at max_files=${s.max_files}; run it again to continue.` }
-        : {}),
+      ...(notes.length ? { note: notes.join(' ') } : {}),
     };
     const done = await this.deps.db.query(
       `UPDATE studio_jobs SET status = 'ready', result = $3, progress = '{}'::jsonb, error_message = NULL,

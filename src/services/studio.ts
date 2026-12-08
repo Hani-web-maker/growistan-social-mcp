@@ -753,7 +753,14 @@ async function photoUri(
     .resize(box.width, box.height, { fit: 'inside', withoutEnlargement: true })
     .flatten({ background: '#FFFFFF' })
     .jpeg({ quality: 86, mozjpeg: true })
-    .toBuffer();
+    .toBuffer()
+    .catch(() => {
+      throw new ToolError(
+        'unsupported_media',
+        `Photo ${m.id} (${m.mime}) could not be decoded for a graphic.`,
+        'Pick another photo, or re-import this one as JPEG or PNG.',
+      );
+    });
   return `data:image/jpeg;base64,${jpg.toString('base64')}`;
 }
 
@@ -764,6 +771,15 @@ function fieldError(template: string, issues: z.ZodIssue[]): ToolError {
     `Fields for "${template}" are not valid: ${list}.`,
     `${template} takes: ${TEMPLATE_HELP[template as TemplateName]}.`,
   );
+}
+
+/** Alt text per image: a carousel's cover and slides each describe themselves. */
+function altTexts(template: TemplateName, f: Record<string, unknown>, count: number): string[] {
+  if (template !== 'carousel') return [altText(template, f)];
+  const slides = f.slides as Array<Record<string, unknown>>;
+  const out = f.cover ? [altText(template, f.cover as Record<string, unknown>)] : [];
+  for (const s of slides) out.push(altText(template, s));
+  return out.slice(0, count);
 }
 
 function altText(template: TemplateName, f: Record<string, unknown>): string {
@@ -867,7 +883,7 @@ export async function renderGraphic(
       timeoutMs: deps.cfg.GRAPHICS_TIMEOUT_MS,
       concurrency: deps.cfg.GRAPHICS_CONCURRENCY,
     });
-    const alt = altText(input.template, fields);
+    const alts = altTexts(input.template, fields, drawn.length);
     const media: Record<string, unknown>[] = [];
     for (const [i, d] of drawn.entries()) {
       media.push(
@@ -886,7 +902,7 @@ export async function renderGraphic(
             filename: `${input.template}-${input.size.replace(':', 'x')}${drawn.length > 1 ? `-${i + 1}` : ''}.png`,
           },
           ['made-graphic', input.template.replace('_', '-')],
-          alt,
+          alts[i] ?? alts[0]!,
         ),
       );
     }
