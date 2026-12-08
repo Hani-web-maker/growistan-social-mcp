@@ -73,13 +73,15 @@ export interface TagInput {
 }
 
 export function autoTags(t: TagInput): string[] {
-  const out: string[] = [];
+  // Kind and shape first (always), then names, minus noise words.
+  const r = t.width / t.height;
+  const out: string[] = [
+    t.kind === 'image' ? 'photo' : 'video',
+    r > 1.1 ? 'landscape' : r < 0.9 ? 'portrait' : 'square',
+  ];
   const add = (tag: string) => {
     if (tag && !NOISE.has(tag) && !out.includes(tag) && out.length < MAX_AUTO_TAGS) out.push(tag);
   };
-  add(t.kind === 'image' ? 'photo' : 'video');
-  const r = t.width / t.height;
-  add(r > 1.1 ? 'landscape' : r < 0.9 ? 'portrait' : 'square');
   for (const f of t.folders) add(slugTag(f));
   for (const w of words(t.filename.replace(/\.[A-Za-z0-9]{2,5}$/, ''))) add(slugTag(w));
   return out;
