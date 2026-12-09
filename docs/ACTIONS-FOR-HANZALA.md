@@ -15,6 +15,9 @@ Rules that never change:
 - If a review form asks for a screencast, record it on the **staging/test brand
   "Growistan Ventures"**, never on a client's account.
 
+For the whole day in one ordered list (with the pre-steps you can start before the server
+exists), use [GO-LIVE-DAY.md](GO-LIVE-DAY.md); this file stays the reference per platform.
+
 Order: do section 0 first (it unblocks the server), then file every approval in
 section 1 on the same day, because reviews run in parallel and take 1–4 weeks.
 
@@ -31,7 +34,7 @@ section 1 on the same day, because reviews run in parallel and take 1–4 weeks.
       APIs & Services → OAuth consent screen (External, app name "Growistan Social",
       support email `growistanventure@gmail.com`) → Credentials → Create OAuth client ID →
       Web application → Authorized redirect URIs:
-      `https://social.growistan.com/oauth/google/callback` and
+      `https://social.growistan.com/auth/google/callback` and
       `https://social.growistan.com/connect/google/callback`.
       Enable **Google Drive API**. Put client ID/secret into `.env` on the server only.
 - [ ] **SMTP** for approval links and ops emails: create an app password or a

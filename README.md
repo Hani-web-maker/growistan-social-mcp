@@ -50,19 +50,22 @@ the OAuth flow and every tool run end to end through the official MCP client.
 
 ## Documentation
 
-| File                          | What it is                                                                  |
-| ----------------------------- | --------------------------------------------------------------------------- |
-| `docs/setup/META-APP.md`      | Meta app checklist (do this first)                                          |
-| `docs/SETUP.md`               | VPS, env and every platform app, step by step (Roman Urdu + English)        |
-| `docs/CONNECT-TO-CLAUDE.md`   | Adding the custom connector in Claude                                       |
-| `docs/TOOLS.md`               | Every MCP tool, its inputs and results                                      |
-| `docs/RUNBOOK.md`             | Token expired, account restricted, API version retired, restore from backup |
-| `docs/VERIFY.md`              | Every platform fact we could not confirm against official docs              |
-| `docs/ACCEPTANCE.md`          | The master acceptance test: a week of a construction brand                  |
-| `docs/perf.md`                | Load test: 50 brands × 8 platforms, exactly-once publishing                 |
-| `docs/RELEASE-1.0.0.md`       | What v1.0.0 contains, and what going live needs                             |
-| `docs/ACTIONS-FOR-HANZALA.md` | Owner-only steps: accounts, app reviews, secrets                            |
-| `docs/design/`                | One design note per component                                               |
+| File                              | What it is                                                                  |
+| --------------------------------- | --------------------------------------------------------------------------- |
+| `docs/setup/META-APP.md`          | Meta app checklist (do this first)                                          |
+| `docs/SETUP.md`                   | VPS, env and every platform app, step by step (Roman Urdu + English)        |
+| `docs/CONNECT-TO-CLAUDE.md`       | Adding the custom connector in Claude                                       |
+| `docs/TOOLS.md`                   | Every MCP tool, its inputs and results                                      |
+| `docs/RUNBOOK.md`                 | Token expired, account restricted, API version retired, restore from backup |
+| `docs/VERIFY.md`                  | Every platform fact we could not confirm against official docs              |
+| `docs/ACCEPTANCE.md`              | The master acceptance test: a week of a construction brand                  |
+| `docs/perf.md`                    | Load test: 50 brands × 8 platforms, exactly-once publishing                 |
+| `docs/RELEASE-1.0.0.md`           | What v1.0.0 contains, and what going live needs                             |
+| `docs/ACTIONS-FOR-HANZALA.md`     | Owner-only steps: accounts, app reviews, secrets                            |
+| `docs/GO-LIVE-DAY.md`             | One ordered checklist from buying the server to filing every review         |
+| `docs/setup/SCREENCASTS.md`       | Scene-by-scene scripts for every platform review video                      |
+| `deploy/.env.production.template` | Every server setting, non-secret values filled, secrets explained           |
+| `docs/design/`                    | One design note per component                                               |
 
 ## Licence
 

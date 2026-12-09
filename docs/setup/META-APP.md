@@ -110,7 +110,7 @@ App Dashboard → **App roles → Roles**:
 
 ## 7. Put the values on the server (not in chat)
 
-In `/opt/growistan-social/.env` on the VPS:
+In `/opt/growistan-social-mcp/.env` on the VPS:
 
 ```
 META_APP_ID=<App ID>
