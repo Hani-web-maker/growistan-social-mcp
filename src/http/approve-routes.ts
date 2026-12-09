@@ -124,10 +124,19 @@ export function approveRoutes(deps: Deps): Router {
         post?.scheduled_at && post.scheduled_at.getTime() < deps.now().getTime()
           ? '<p class="warn">The scheduled time has passed: approving publishes it right away.</p>'
           : '';
+      const names = new Map(
+        (
+          await many<{ id: string; display_name: string }>(
+            deps.db,
+            'SELECT id, display_name FROM accounts WHERE brand_id = $1 AND id = ANY($2::uuid[])',
+            [a.brand_id, targets.map((t) => t.account_id)],
+          )
+        ).map((x) => [x.id, x.display_name]),
+      );
       const blocks = targets
         .map(
           (t) =>
-            `<h3>${esc(t.platform)}</h3><div class="box">${esc(t.content.caption)}</div>${t.content.first_comment ? `<p class="muted">First comment:</p><div class="box">${esc(t.content.first_comment)}</div>` : ''}`,
+            `<h3>${esc(t.platform)}${names.has(t.account_id) ? ` · ${esc(names.get(t.account_id)!)}` : ''}</h3>${settingsLine(t)}<div class="box">${esc(t.content.caption)}</div>${t.content.first_comment ? `<p class="muted">First comment:</p><div class="box">${esc(t.content.first_comment)}</div>` : ''}${platformNotice(t.platform)}`,
         )
         .join('');
       return page(
@@ -237,4 +246,36 @@ export function approveRoutes(deps: Deps): Router {
   );
 
   return r;
+}
+
+const PRIVACY_LABEL: Record<string, string> = {
+  public: 'Everyone',
+  followers: 'Followers',
+  friends: 'Friends',
+  private: 'Only me',
+  unlisted: 'Unlisted',
+};
+
+/** Who can see the post, which interactions are on, and the button: what the platform will get. */
+export function settingsLine(t: Pick<TargetRow, 'platform' | 'content'>): string {
+  const c = t.content;
+  const parts: string[] = [];
+  if (c.privacy) parts.push(`Who can see it: <b>${esc(PRIVACY_LABEL[c.privacy] ?? c.privacy)}</b>`);
+  if (t.platform === 'tiktok') {
+    const i = c.interactions ?? {};
+    const on = (['comments', 'duet', 'stitch'] as const).filter((k) => i[k]);
+    parts.push(
+      `Allowed: <b>${on.length ? esc(on.join(', ')) : 'no comments, duets or stitches'}</b>`,
+    );
+  }
+  if (c.call_to_action)
+    parts.push(`Button: <b>${esc(c.call_to_action.replace('_', ' ').toLowerCase())}</b>`);
+  return parts.length ? `<p class="muted">${parts.join(' · ')}</p>` : '';
+}
+
+/** Text a platform requires the person to see before posting (TikTok content sharing guidelines). */
+export function platformNotice(platform: string): string {
+  return platform === 'tiktok'
+    ? `<p class="muted">By posting, you agree to TikTok's <a href="https://www.tiktok.com/legal/page/global/music-usage-confirmation/en">Music Usage Confirmation</a>. The video may take a few minutes to appear on the profile.</p>`
+    : '';
 }
