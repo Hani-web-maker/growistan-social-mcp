@@ -1,3 +1,4 @@
+import { VERSION } from '../version.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -135,7 +136,7 @@ function fail(err: ToolError): CallToolResult {
 
 export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
   const server = new McpServer(
-    { name: 'growistan-social', version: '0.1.0' },
+    { name: 'growistan-social', version: VERSION },
     { instructions: SERVER_INSTRUCTIONS, capabilities: { logging: {} } },
   );
 

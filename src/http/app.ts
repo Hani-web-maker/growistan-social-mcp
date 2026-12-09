@@ -26,6 +26,7 @@ import { authRoutes } from './auth-routes.js';
 import { legalRoutes } from './legal-routes.js';
 import { connectRoutes } from './connect-routes.js';
 import { esc, page, SECURITY_HEADERS } from './web.js';
+import { VERSION } from '../version.js';
 
 /** Secrets that appear in paths (approval and connect tokens) are cut from logs. */
 export function redactPath(path: string): string {
@@ -143,7 +144,7 @@ export function createApp(
         () => false,
       );
     const okAll = Object.values(checks).every(Boolean);
-    res.status(okAll ? 200 : 503).json({ ok: okAll, checks, version: '0.1.0' });
+    res.status(okAll ? 200 : 503).json({ ok: okAll, checks, version: VERSION });
   });
 
   // Readiness (#43): database, storage, Redis and every migration of this build applied.

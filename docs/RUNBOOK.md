@@ -63,3 +63,45 @@ docker compose up -d
 Keep `growistan_broken` until the app is confirmed healthy, then drop it. Posts published after
 the dump's time are not in the restored database: check each platform for the last day and
 use `retry_post` only for those that are missing.
+
+## Go-live in one sitting
+
+About two hours, after section 0 of [ACTIONS-FOR-HANZALA.md](ACTIONS-FOR-HANZALA.md) is ready:
+the VPS, DNS, the Google OAuth client, SMTP, the backup bucket and the GitHub secrets. Platform
+approvals can arrive later. Each one is a single `.env` line (step 8).
+
+1. **Install.** `ssh` to the VPS, clone the repository into `/opt/growistan-social-mcp`, run
+   `./deploy/install.sh`, fill `.env` as it asks, and run it again.
+   - **Check:** `curl -s https://social.growistan.com/health` returns `"ok":true` and
+     `"version":"1.0.0"`.
+   - **Check:** `curl -s https://social.growistan.com/ready` returns 200.
+2. **Backups.** Run `docker compose up -d backup`, then
+   `docker compose run --rm --entrypoint restore.sh backup drill`.
+   - **Check:** the drill reports the table counts.
+   - Copy `BACKUP_PASSPHRASE` into your password manager.
+3. **Monitoring.** Run `docker compose exec app node dist/admin-cli.js gen-key`, put the value
+   into `.env` as `METRICS_TOKEN`, and run `./deploy/update.sh`.
+   - **Check:** `curl -s -H "Authorization: Bearer <token>" https://social.growistan.com/metrics | head`.
+4. **Connect Claude** as an admin ([CONNECT-TO-CLAUDE.md](CONNECT-TO-CLAUDE.md) steps 1–2).
+   - **Check:** ask Claude "list_brands". The answer is an empty list, not an error.
+5. **Test brand.** Ask Claude to run the `onboard_brand` prompt for "Growistan Ventures", with
+   your own email as the owner. Open each connect link it returns.
+   - **Check:** `onboard_brand` again shows `ready: true`.
+6. **First post, end to end.** Ask Claude for a photo post to every connected platform 10
+   minutes from now.
+   - **Check:** the approval email arrives on your phone. Approve it there.
+   - **Check:** after the time, `get_post` shows a live URL per platform. Open each one.
+7. **The safety switch.** Ask Claude to "engage the kill switch", schedule a post 2 minutes out,
+   and confirm it stays `scheduled`. Then run
+   `docker compose exec app node dist/admin-cli.js kill-switch off` and confirm it goes out.
+8. **Each platform approval, as it arrives.** Set its flag to `approved` in `.env` (the table in
+   ACTIONS-FOR-HANZALA.md, "How a platform goes live") and run `./deploy/update.sh`. Then
+   repeat step 6 for that platform only.
+9. **First client.** Run the `onboard_brand` prompt with the client's emails as owners and send
+   them the connect links. They connect Claude themselves (CONNECT-TO-CLAUDE.md, "Client
+   staff"). New brands start at `approve_first`: nothing goes out without their approval.
+10. **The next morning.** The ops email arrives at `OPS_EMAIL_HOUR`. It should show no failed
+    posts and no tokens expiring within 7 days.
+
+If any check fails, use the row for it in the table at the top of this file. To stop
+everything at once, run `kill-switch on`.
