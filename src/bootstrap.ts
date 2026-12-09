@@ -8,6 +8,7 @@ import { createLogger } from './lib/logger.js';
 import { MemoryStorage, S3Storage, type Storage } from './media/storage.js';
 import { DUE_CHANNEL } from './worker/run.js';
 import { createMailer } from './lib/mailer.js';
+import { buildEngagement } from './engagement/registry.js';
 
 export interface Runtime {
   deps: Deps;
@@ -50,6 +51,7 @@ export async function bootstrap(cfg: Config = loadConfig()): Promise<Runtime> {
     storage,
     fetchFn,
     adapters: buildRegistry(cfg, fetchFn),
+    engagement: buildEngagement(cfg, fetchFn),
     now: () => new Date(),
     notifyDue: async () => {
       await db.query(`NOTIFY ${DUE_CHANNEL}`).catch(() => undefined);

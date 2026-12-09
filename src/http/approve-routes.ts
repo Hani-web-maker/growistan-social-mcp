@@ -10,6 +10,7 @@ import { findBannedWords, missingDisclaimers, normalizeCaption } from '../policy
 import { PolicySchema } from '../policy/schema.js';
 import { validateForPlatform } from '../rules/validate.js';
 import { ensureRendition, requireMedia } from '../services/media.js';
+import { REPLY_MAX } from '../services/engagement.js';
 import { refreshPostStatus, type TargetRow } from '../services/posts.js';
 import { csrfToken, csrfValid, esc, getSession, loginRedirect, page } from './web.js';
 
@@ -19,7 +20,7 @@ export const LINK_PRINCIPAL = 'system:link';
 interface ApprovalRow {
   id: string;
   brand_id: string;
-  kind: 'post' | 'policy';
+  kind: 'post' | 'policy' | 'reply';
   subject_id: string | null;
   status: string;
   payload: Record<string, unknown>;
@@ -103,6 +104,32 @@ export function approveRoutes(deps: Deps): Router {
         );
       }
 
+      if (a.kind === 'reply') {
+        const item = await one<{
+          platform: string;
+          kind: string;
+          author_name: string | null;
+          body: string;
+          rating: number | null;
+          classification: string;
+        }>(
+          deps.db,
+          'SELECT platform, kind, author_name, body, rating, classification FROM inbox_items WHERE id = $1 AND brand_id = $2',
+          [a.subject_id, a.brand_id],
+        );
+        const text = typeof a.payload.text === 'string' ? a.payload.text : '';
+        return page(
+          res,
+          200,
+          'Approve reply',
+          `<h1>Approve a reply for ${esc(brand.name)}</h1>
+      <p class="muted">${esc(item?.platform ?? '')} ${esc(item?.kind ?? '')}${item?.rating ? ` · ${'★'.repeat(item.rating)}${'☆'.repeat(5 - item.rating)}` : ''} · marked <b>${esc(item?.classification ?? '')}</b>. Requested by ${esc(a.requested_by)}.</p>
+      <p class="muted">${esc(item?.author_name ?? 'Someone')} wrote:</p><div class="box">${esc(item?.body ?? '')}</div>
+      <form method="post"><label class="muted" for="reply">Reply (you can edit it before approving)</label>
+      <textarea id="reply" name="reply_text" rows="6" maxlength="10000">${esc(text)}</textarea>${controls}</form>`,
+        );
+      }
+
       const post = await one<{ id: string; scheduled_at: Date | null; media_ids: string[] }>(
         deps.db,
         'SELECT id, scheduled_at, media_ids FROM posts WHERE id = $1 AND brand_id = $2',
@@ -176,16 +203,24 @@ export function approveRoutes(deps: Deps): Router {
         decision === 'approved' && a.kind === 'post'
           ? await captionEdits(deps, a, req.body as Record<string, unknown>)
           : { changes: [], problems: [] };
+      const replyText =
+        a.kind === 'reply'
+          ? typeof req.body?.reply_text === 'string' && req.body.reply_text.trim()
+            ? String(req.body.reply_text).replace(/\r\n?/g, '\n').trim()
+            : String(a.payload.text ?? '')
+          : '';
+      if (decision === 'approved' && a.kind === 'reply')
+        edits.problems.push(...(await replyProblems(deps, a, replyText)));
       if (edits.problems.length) {
         return page(
           res,
           422,
           'Fix the caption',
-          `<h1>The edited caption cannot be published</h1><ul>${edits.problems
+          `<h1>${a.kind === 'reply' ? 'The reply cannot be sent' : 'The edited caption cannot be published'}</h1><ul>${edits.problems
             .map((p) => `<li>${esc(p)}</li>`)
             .join(
               '',
-            )}</ul><p>Nothing was approved. <a href="${esc(req.originalUrl)}">Go back to the post</a> and change the caption.</p>`,
+            )}</ul><p>Nothing was approved. <a href="${esc(req.originalUrl)}">Go back to the post</a> and change the text.</p>`,
         );
       }
       const outcome = await tx(deps.db, async (c) => {
@@ -255,6 +290,16 @@ export function approveRoutes(deps: Deps): Router {
             );
           }
           await refreshPostStatus(c, locked.brand_id, locked.subject_id!);
+        } else if (locked.kind === 'reply') {
+          await c.query(
+            decision === 'approved'
+              ? `UPDATE inbox_items SET status = 'reply_queued', draft_reply = $3, reply_attempts = 0,
+                        reply_next_at = NULL, reply_error = NULL, updated_at = now()
+                  WHERE id = $1 AND brand_id = $2 AND status = 'reply_pending_approval'`
+              : `UPDATE inbox_items SET status = 'open', needs_reply = true, approval_id = NULL, updated_at = now()
+                  WHERE id = $1 AND brand_id = $2 AND status = 'reply_pending_approval' AND $3::text IS NOT NULL`,
+            [locked.subject_id, locked.brand_id, replyText],
+          );
         } else if (decision === 'approved') {
           const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1 FOR UPDATE', [
             locked.brand_id,
@@ -278,6 +323,9 @@ export function approveRoutes(deps: Deps): Router {
           target: locked.subject_id ?? locked.brand_id,
           result: 'ok',
           detail: { decision, note },
+          ...(locked.kind === 'reply' && decision === 'approved'
+            ? { after: { reply: replyText } }
+            : {}),
           ...(locked.kind === 'policy'
             ? {
                 before: locked.payload.before,
@@ -287,24 +335,50 @@ export function approveRoutes(deps: Deps): Router {
         });
         return decision;
       });
-      if (outcome === 'approved' && a.kind === 'post') await deps.notifyDue?.();
+      if (outcome === 'approved' && a.kind !== 'policy') await deps.notifyDue?.();
       const msg =
         outcome === 'closed'
           ? 'This request was already decided or has expired.'
           : outcome === 'stale'
             ? 'The brand policy changed since this was requested, so nothing was applied. Ask Claude to request it again.'
             : outcome === 'approved'
-              ? a.kind === 'post'
-                ? edits.changes.length
-                  ? 'Approved with your caption changes. The post will publish at its scheduled time.'
-                  : 'Approved. The post will publish at its scheduled time.'
-                : 'Approved. The new policy is active.'
-              : 'Rejected. Nothing will be published or changed.';
+              ? a.kind === 'reply'
+                ? 'Approved. The reply will be sent within a minute.'
+                : a.kind === 'post'
+                  ? edits.changes.length
+                    ? 'Approved with your caption changes. The post will publish at its scheduled time.'
+                    : 'Approved. The post will publish at its scheduled time.'
+                  : 'Approved. The new policy is active.'
+              : a.kind === 'reply'
+                ? 'Rejected. The reply will not be sent; the comment stays in the inbox.'
+                : 'Rejected. Nothing will be published or changed.';
       page(res, 200, 'Done', `<h1>${esc(msg)}</h1><p class="muted">You can close this page.</p>`);
     }),
   );
 
   return r;
+}
+
+/** A reply approved on the page: within the platform's limit and free of banned words. */
+async function replyProblems(
+  deps: Deps,
+  a: Pick<ApprovalRow, 'brand_id' | 'subject_id'>,
+  text: string,
+): Promise<string[]> {
+  const item = await one<{ platform: string }>(
+    deps.db,
+    'SELECT platform FROM inbox_items WHERE id = $1 AND brand_id = $2',
+    [a.subject_id, a.brand_id],
+  );
+  const brand = (await one<BrandRow>(deps.db, 'SELECT * FROM brands WHERE id = $1', [a.brand_id]))!;
+  const problems: string[] = [];
+  if (!text) problems.push('The reply is empty.');
+  const max = REPLY_MAX[item?.platform ?? ''] ?? 2000;
+  if ([...text].length > max)
+    problems.push(`${item?.platform} accepts replies up to ${max} characters.`);
+  for (const w of findBannedWords(text, PolicySchema.parse(brand.policy).banned_words))
+    problems.push(`The reply contains the banned word "${w}".`);
+  return problems;
 }
 
 interface CaptionChange {

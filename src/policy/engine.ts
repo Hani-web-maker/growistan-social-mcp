@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { HUMAN_ONLY, type Classification } from '../engagement/classify.js';
 import { sharesNearImage } from '../lib/similarity.js';
 import type { Autonomy, Policy } from './schema.js';
 
@@ -295,11 +296,56 @@ export function checkDelete(
   return { allowed: true };
 }
 
-/** Reviews of 3 stars or below are always drafted for a human. */
-export function reviewReplyDecision(policy: Policy, stars: number): 'allow' | 'draft' | 'block' {
-  if (policy.can_reply_reviews === 'off') return 'block';
-  if (stars <= 3) return 'draft';
-  return 'allow';
+export type ReplyDecision =
+  | { decision: 'send' }
+  | { decision: 'draft'; reason: string }
+  | { decision: 'block'; reason: string; fix: string };
+
+/**
+ * May this reply go out without a human? Negative, legal and sensitive items are always drafted
+ * for approval, whatever the policy; so is everything for approve_first and drafts_only brands.
+ * Otherwise can_reply_comments / can_reply_reviews decide: off drafts everything,
+ * positive_only sends replies to positive items, all sends the rest.
+ */
+export function replyDecision(
+  policy: Policy,
+  item: { kind: 'comment' | 'review'; classification: Classification },
+  text: string,
+): ReplyDecision {
+  const banned = findBannedWords(text, policy.banned_words);
+  if (banned.length)
+    return {
+      decision: 'block',
+      reason: `The reply contains the banned word "${banned[0]}".`,
+      fix: `Rewrite the reply without "${banned[0]}".`,
+    };
+  if (item.classification === 'spam')
+    return {
+      decision: 'block',
+      reason: 'This looks like spam; replying would boost it.',
+      fix: 'Hide it with hide_comment instead (where the platform allows).',
+    };
+  if (HUMAN_ONLY.includes(item.classification))
+    return {
+      decision: 'draft',
+      reason: `It is ${item.classification}: such replies always go to a human for approval.`,
+    };
+  const autonomy = effectiveAutonomy(policy);
+  if (autonomy !== 'full_auto')
+    return {
+      decision: 'draft',
+      reason: `The brand is ${autonomy}: replies need a human's approval.`,
+    };
+  const setting = item.kind === 'review' ? policy.can_reply_reviews : policy.can_reply_comments;
+  const field = item.kind === 'review' ? 'can_reply_reviews' : 'can_reply_comments';
+  if (setting === 'off')
+    return { decision: 'draft', reason: `The brand's ${field} is off: replies need approval.` };
+  if (setting === 'positive_only' && item.classification !== 'positive')
+    return {
+      decision: 'draft',
+      reason: `The brand's ${field} is positive_only and this ${item.kind} is ${item.classification}.`,
+    };
+  return { decision: 'send' };
 }
 
 /** Which fields a policy change loosens (those need a human) and which it tightens. */
@@ -349,6 +395,10 @@ export function diffPolicy(
   cmp(
     'can_reply_reviews',
     REVIEW_RANK[after.can_reply_reviews] - REVIEW_RANK[before.can_reply_reviews],
+  );
+  cmp(
+    'can_reply_comments',
+    REVIEW_RANK[after.can_reply_comments] - REVIEW_RANK[before.can_reply_comments],
   );
   return { loosened, tightened };
 }

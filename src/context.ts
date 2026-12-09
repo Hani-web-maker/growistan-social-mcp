@@ -6,6 +6,7 @@ import type { Logger } from './lib/logger.js';
 import type { Mailer } from './lib/mailer.js';
 import type { Storage } from './media/storage.js';
 import type { AdapterRegistry } from './adapters/registry.js';
+import type { EngagementRegistry } from './engagement/registry.js';
 
 export type FetchFn = typeof fetch;
 
@@ -18,6 +19,8 @@ export interface Deps {
   storage: Storage;
   fetchFn: FetchFn;
   adapters: AdapterRegistry;
+  /** Comment and review clients per platform (#35). */
+  engagement: EngagementRegistry;
   now: () => Date;
   /** Wakes the worker when something becomes due now (pg NOTIFY). */
   notifyDue?: () => Promise<void>;

@@ -21,6 +21,8 @@ const fields = {
   regulated: z.boolean(),
   can_delete: z.boolean(),
   can_reply_reviews: ReviewReplySchema,
+  /** Which comment replies Claude may send without a human: off, positive_only or all. */
+  can_reply_comments: ReviewReplySchema,
 };
 
 export const PolicySchema = z
@@ -34,6 +36,7 @@ export const PolicySchema = z
     regulated: fields.regulated.default(false),
     can_delete: fields.can_delete.default(false),
     can_reply_reviews: fields.can_reply_reviews.default('off'),
+    can_reply_comments: fields.can_reply_comments.default('off'),
   })
   .strict();
 

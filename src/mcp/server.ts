@@ -19,6 +19,16 @@ import { ToolError } from '../lib/errors.js';
 import { deletePublishedPost } from '../services/delete.js';
 import { getPostMetrics } from '../services/metrics.js';
 import {
+  HideInput,
+  hideComment,
+  ListInboxInput,
+  listComments,
+  listReviews,
+  ReplyInput,
+  replyToComment,
+  replyToReview,
+} from '../services/engagement.js';
+import {
   BestTimesInput,
   bestTimesFor,
   TopPostsInput,
@@ -440,6 +450,48 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     z.object({ post_id: z.string().uuid(), live: z.boolean().optional() }),
     { readOnly: true },
     (a) => getPostMetrics(deps, caller, a),
+  );
+
+  // ---------------- engagement ----------------
+
+  tool(
+    'list_comments',
+    "Unified inbox of comments on the brand's published posts across platforms, newest first. Default status needs_reply: questions, complaints, legal and sensitive comments nobody answered yet. Each item has a classification (question, negative, legal, sensitive, positive, neutral, spam) and the post it is on. refresh:true reads the platforms now (otherwise up to 15 minutes old). Platforms without comment access are listed under not_covered.",
+    ListInboxInput,
+    { readOnly: true },
+    (a) => listComments(deps, caller, a),
+  );
+
+  tool(
+    'reply_to_comment',
+    'Answer a comment from list_comments. The server decides by the brand policy: a reply goes out at once only for full_auto brands whose can_reply_comments allows it; negative, legal and sensitive comments are ALWAYS drafted for a human, as is everything for approve_first and drafts_only brands. A drafted reply returns status awaiting_approval and an approval_url for a human (also emailed); it is sent after approval.',
+    ReplyInput,
+    {},
+    (a) => replyToComment(deps, caller, a),
+  );
+
+  tool(
+    'hide_comment',
+    'Hide (or with hidden:false, show again) a comment, e.g. spam or abuse. Reversible; the person who wrote it is not told. Facebook, Instagram, Threads and YouTube only. Not allowed for drafts_only brands. The reason is kept in the audit log.',
+    HideInput,
+    { idempotent: true },
+    (a) => hideComment(deps, caller, a),
+  );
+
+  tool(
+    'list_reviews',
+    'Google Business Profile reviews (and any other platform with reviews), newest first, with star rating, classification and whether they were answered. Default status needs_reply: every review without an answer. refresh:true reads them now.',
+    ListInboxInput,
+    { readOnly: true },
+    (a) => listReviews(deps, caller, a),
+  );
+
+  tool(
+    'reply_to_review',
+    "Answer a review from list_reviews, under the brand's can_reply_reviews policy: reviews of 1–2 stars, negative, legal or sensitive ones are ALWAYS drafted for a human approval link; positive ones may go out directly when the policy allows. Replies are public under the business name.",
+    ReplyInput,
+    {},
+    (a) => replyToReview(deps, caller, a),
   );
 
   // ---------------- analytics and calendar ----------------

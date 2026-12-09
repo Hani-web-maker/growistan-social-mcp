@@ -23,7 +23,7 @@ export async function createApproval(
   deps: Deps,
   p: {
     brandId: string;
-    kind: 'post' | 'policy';
+    kind: 'post' | 'policy' | 'reply';
     subjectId: string | null;
     payload: Record<string, unknown>;
     requestedBy: Actor;
@@ -144,7 +144,13 @@ export async function sendApprovalEmails(deps: Deps, limit = 10): Promise<number
 
 async function approvalMessage(
   deps: Deps,
-  a: { kind: string; subject_id: string | null; requested_by: string; expires_at: Date },
+  a: {
+    kind: string;
+    subject_id: string | null;
+    requested_by: string;
+    expires_at: Date;
+    payload: Record<string, unknown>;
+  },
   brand: { name: string; timezone: string },
   url: string,
 ): Promise<{ subject: string; text: string }> {
@@ -155,6 +161,21 @@ async function approvalMessage(
       subject: `[${brand.name}] Approve a policy change`,
       text: `A change that loosens ${brand.name}'s posting policy is waiting for your approval.${footer}`,
     };
+  if (a.kind === 'reply') {
+    const r = await one<{
+      platform: string;
+      kind: string;
+      author_name: string | null;
+      body: string;
+    }>(deps.db, 'SELECT platform, kind, author_name, body FROM inbox_items WHERE id = $1', [
+      a.subject_id,
+    ]);
+    const draft = typeof a.payload.text === 'string' ? a.payload.text : '';
+    return {
+      subject: `[${brand.name}] Approve a reply to a ${r?.platform ?? ''} ${r?.kind ?? 'comment'}`,
+      text: `${r?.author_name ?? 'Someone'} wrote:\n\n${clip(r?.body ?? '')}\n\nDrafted reply:\n\n${clip(draft)}\n\nYou can send it as is, edit it first, or reject it.${footer}`,
+    };
+  }
   const p = await one<{ caption: string; scheduled_at: Date | null; platforms: string[] }>(
     deps.db,
     `SELECT p.caption, p.scheduled_at, ARRAY(SELECT DISTINCT t.platform FROM post_targets t
