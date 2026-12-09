@@ -12,9 +12,15 @@ RUN pnpm build && pnpm prune --prod
 FROM node:22-bookworm-slim
 # ffmpeg/ffprobe: video conversion and make_video. Fonts for captions, cards and graphics:
 # Inter (Latin) and DejaVu (also Arabic script, so Urdu captions render).
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates tini \
+# Security updates first, then the packages. npm, npx and corepack are removed: the app never
+# installs anything at run time, and their bundled modules are attack surface the scan flags.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+  && apt-get install -y --no-install-recommends ffmpeg ca-certificates tini \
      fonts-inter fonts-dejavu-core fontconfig \
-  && rm -rf /var/lib/apt/lists/*
+  && rm -rf /var/lib/apt/lists/* \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+     /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* \
+     /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 ENV NODE_ENV=production PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 COPY --from=build /app/node_modules ./node_modules
