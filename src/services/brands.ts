@@ -41,6 +41,13 @@ export const ProfileSchema = z
     website: z.string().url().max(500).optional(),
     phone: z.string().max(50).optional(),
     description: z.string().max(4000).optional(),
+    content_mix: z
+      .record(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/), z.number().int().min(1).max(100))
+      .refine((m) => Object.keys(m).length <= 20, 'At most 20 categories.')
+      .optional()
+      .describe(
+        'Target content mix as weights per post category, e.g. {"educational": 3, "project_showcase": 3, "offer": 1}. Used by content_mix_report and suggest_slots.',
+      ),
   })
   .strict();
 

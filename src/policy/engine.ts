@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon';
+import { sharesNearImage } from '../lib/similarity.js';
 import type { Autonomy, Policy } from './schema.js';
 
 /**
@@ -17,6 +18,8 @@ export interface PlannedTarget {
   /** Every other text that will be published: title, first comment, alt text. */
   otherTexts: string[];
   mediaHashes: string[];
+  /** Perceptual hashes of the images (similar-looking pictures, not only identical bytes). */
+  mediaPhashes: string[];
 }
 
 export interface ExistingTarget {
@@ -25,6 +28,7 @@ export interface ExistingTarget {
   scheduledAt: Date;
   captionNorm: string;
   mediaHashes: string[];
+  mediaPhashes: string[];
 }
 
 export type Requested = 'publish' | 'draft';
@@ -228,18 +232,26 @@ export function evaluatePost(input: PolicyInput): PolicyDecision {
       if (policy.duplicate_window_days > 0) {
         const windowMs = policy.duplicate_window_days * 86_400_000;
         const norm = normalizeCaption(t.caption);
-        const dup = existing.find(
-          (e) =>
-            e.platform === t.platform &&
-            Math.abs(e.scheduledAt.getTime() - t.scheduledAt!.getTime()) <= windowMs &&
-            (captionSimilarity(norm, e.captionNorm) >= DUPLICATE_THRESHOLD ||
-              e.mediaHashes.some((h) => t.mediaHashes.includes(h))),
-        );
+        let why = '';
+        const dup = existing.find((e) => {
+          if (
+            e.platform !== t.platform ||
+            Math.abs(e.scheduledAt.getTime() - t.scheduledAt!.getTime()) > windowMs
+          )
+            return false;
+          if (captionSimilarity(norm, e.captionNorm) >= DUPLICATE_THRESHOLD)
+            why = 'nearly the same caption';
+          else if (e.mediaHashes.some((h) => t.mediaHashes.includes(h)))
+            why = 'the same media file';
+          else if (sharesNearImage(t.mediaPhashes, e.mediaPhashes))
+            why = 'a photo that looks the same';
+          return why !== '';
+        });
         if (dup) {
           violations.push({
             code: 'duplicate',
             target: t.key,
-            message: `${t.platform}: this is nearly identical to post ${dup.postId} (${fmtLocal(dup.scheduledAt, tz)}); the brand blocks repeats within ${policy.duplicate_window_days} days.`,
+            message: `${t.platform}: this repeats post ${dup.postId} (${fmtLocal(dup.scheduledAt, tz)}) with ${why}; the brand blocks repeats within ${policy.duplicate_window_days} days.`,
             fix: 'Write a clearly different caption and use different media.',
           });
         }

@@ -28,6 +28,7 @@ function target(p: Partial<PlannedTarget> = {}): PlannedTarget {
     caption: 'Fresh kitchen renovation finished this week in DHA Lahore',
     otherTexts: [],
     mediaHashes: ['m1'],
+    mediaPhashes: ['f0f0f0f0f0f0f0f0'],
     ...p,
   };
 }
@@ -39,6 +40,7 @@ function existing(p: Partial<ExistingTarget> = {}): ExistingTarget {
     scheduledAt: at('2026-12-08T01:00:00Z'),
     captionNorm: normalizeCaption('Something completely different about bathrooms'),
     mediaHashes: ['other'],
+    mediaPhashes: ['0123456789abcdef'],
     ...p,
   };
 }
@@ -277,6 +279,47 @@ describe('scheduling rules', () => {
       }),
     );
     expect(d.violations.map((v) => v.code)).toEqual(['duplicate']);
+  });
+  it('blocks a similar-looking photo (perceptual hash) within the window', () => {
+    // 3 bits differ from the planned image: a resize or re-encode of the same photo.
+    const d = evaluatePost(
+      input({
+        existing: [
+          existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaPhashes: ['f0f0f0f0f0f0f0f7'] }),
+        ],
+      }),
+    );
+    expect(d.violations.map((v) => v.code)).toEqual(['duplicate']);
+    expect(d.violations[0]!.message).toContain('a photo that looks the same');
+  });
+  it('allows a different photo (perceptual hash far apart)', () => {
+    const d = evaluatePost(
+      input({
+        existing: [
+          existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaPhashes: ['0f0f0f0f0f0f0f0f'] }),
+        ],
+      }),
+    );
+    expect(d.outcome).toBe('publish');
+  });
+  it('names the reason for a repeated caption or file', () => {
+    const cap = evaluatePost(
+      input({
+        existing: [
+          existing({
+            scheduledAt: at('2026-12-01T05:00:00Z'),
+            captionNorm: normalizeCaption(target().caption),
+          }),
+        ],
+      }),
+    );
+    expect(cap.violations[0]!.message).toContain('nearly the same caption');
+    const file = evaluatePost(
+      input({
+        existing: [existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaHashes: ['m1'] })],
+      }),
+    );
+    expect(file.violations[0]!.message).toContain('the same media file');
   });
   it('allows duplicates outside the window, on other platforms, or when disabled', () => {
     const old = existing({ scheduledAt: at('2026-10-01T05:00:00Z'), mediaHashes: ['m1'] });

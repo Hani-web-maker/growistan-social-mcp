@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Deps } from '../context.js';
 import type { Alerter } from '../lib/alerts.js';
-import { collectDueMetrics } from '../services/metrics.js';
-import { checkAccounts, cleanup } from './maintenance.js';
+import { backfillMetrics, collectDueMetrics } from '../services/metrics.js';
+import { backfillPhashes, checkAccounts, cleanup } from './maintenance.js';
 import { Publisher } from './publisher.js';
 import { RenditionWorker } from './renditions.js';
 import { StudioWorker } from './studio.js';
@@ -38,6 +38,8 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
           lastHourly = Date.now();
           await checkAccounts(deps, alert);
           await cleanup(deps);
+          await backfillPhashes(deps);
+          await backfillMetrics(deps);
         }
       } catch (err) {
         deps.log.error({ err }, 'worker tick failed');

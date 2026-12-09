@@ -18,6 +18,20 @@ import { sha256Hex, stableStringify } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
 import { deletePublishedPost } from '../services/delete.js';
 import { getPostMetrics } from '../services/metrics.js';
+import {
+  BestTimesInput,
+  bestTimesFor,
+  TopPostsInput,
+  topPosts,
+  WeeklyReportInput,
+  weeklyReportData,
+} from '../services/analytics.js';
+import {
+  ContentMixInput,
+  contentMixReport,
+  SuggestSlotsInput,
+  suggestSlotsFor,
+} from '../services/calendar.js';
 import { formatLocal } from '../lib/time.js';
 import { PolicyPatchSchema } from '../policy/schema.js';
 import { platformAccess } from '../rules/access.js';
@@ -426,6 +440,48 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     z.object({ post_id: z.string().uuid(), live: z.boolean().optional() }),
     { readOnly: true },
     (a) => getPostMetrics(deps, caller, a),
+  );
+
+  // ---------------- analytics and calendar ----------------
+
+  tool(
+    'top_posts',
+    "A brand's best published posts over the last `days` (default 30), ranked by engagement (reactions + comments + shares + saves + clicks), engagement_rate (per person reached), reach, views or comments. Uses the latest stored reading (7-day when available). Optional platform filter.",
+    TopPostsInput,
+    { readOnly: true },
+    (a) => topPosts(deps, caller, a),
+  );
+
+  tool(
+    'best_times',
+    "Best brand-local hours to post, per platform, from this brand's own published posts and their metrics over the last `days` (default 90). Each platform has a confidence level (high/medium/low from sample size); with too little history it says confidence 'none' and returns the brand's posting slots (or general defaults) as the fallback, with the reason.",
+    BestTimesInput,
+    { readOnly: true },
+    (a) => bestTimesFor(deps, caller, a),
+  );
+
+  tool(
+    'weekly_report_data',
+    'Numbers for a weekly client report (Monday–Sunday, brand-local; default the last full week): totals and per-platform figures with week-over-week change, top 3 posts, posts that did not publish, and the content mix. Pair with the weekly_client_report prompt.',
+    WeeklyReportInput,
+    { readOnly: true },
+    (a) => weeklyReportData(deps, caller, a),
+  );
+
+  tool(
+    'suggest_slots',
+    "Free posting times for upcoming posts: each slot respects the brand's daily caps and minimum spacing on every platform given (counting posts already planned), prefers hours that performed best in the brand's history, spreads across days, and comes with a suggested content category to keep the mix balanced. Pass a slot's `when` straight to create_post.",
+    SuggestSlotsInput,
+    { readOnly: true },
+    (a) => suggestSlotsFor(deps, caller, a),
+  );
+
+  tool(
+    'content_mix_report',
+    "Balance of content categories (educational, project_showcase, offer…) over the last `days` (default 30) plus posts scheduled in the next 14 days, per category and per platform, compared with the brand's target mix (profile.content_mix) when set; says what to post next. Posts are categorised with create_post's `category`.",
+    ContentMixInput,
+    { readOnly: true },
+    (a) => contentMixReport(deps, caller, a),
   );
 
   tool(
