@@ -109,7 +109,7 @@ export function mediaView(m: MediaRow): Record<string, unknown> {
   };
 }
 
-async function driveFor(deps: Deps, brandId: string): Promise<DriveClient> {
+export async function driveFor(deps: Deps, brandId: string): Promise<DriveClient> {
   const acc = (await listAccounts(deps.db, brandId)).find(
     (a) => a.platform === 'google_drive' && a.status === 'active',
   );
@@ -123,10 +123,57 @@ async function driveFor(deps: Deps, brandId: string): Promise<DriveClient> {
   return new DriveClient(await accessToken(deps, acc), deps.fetchFn);
 }
 
-interface Incoming {
+export interface Incoming {
   body: Buffer;
   source: Record<string, unknown>;
   filename?: string;
+}
+
+export type SingleSource = Exclude<MediaSource, { type: 'drive_folder' }>;
+
+/** Read one file from a URL (SSRF-safe fetch), base64, or a Drive file. */
+export async function readSource(
+  deps: Deps,
+  brandId: string,
+  src: SingleSource,
+  maxBytes: number,
+): Promise<Incoming> {
+  if (src.type === 'url') {
+    const d = await safeFetch(src.url, { maxBytes });
+    return {
+      body: d.body,
+      source: { type: 'url', url: d.finalUrl },
+      filename: new URL(d.finalUrl).pathname.split('/').pop() || undefined,
+    };
+  }
+  if (src.type === 'base64') {
+    const clean = src.data.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean))
+      throw new ToolError(
+        'invalid_base64',
+        'data is not valid base64.',
+        'Send the raw base64 of the file (a data: URL prefix is fine).',
+      );
+    const body = Buffer.from(clean, 'base64');
+    if (body.length > maxBytes)
+      throw new ToolError(
+        'media_too_large',
+        `The file is larger than ${Math.floor(maxBytes / 1048576)} MB.`,
+        'Use a smaller file.',
+      );
+    return {
+      body,
+      source: { type: 'base64' },
+      ...(src.filename ? { filename: src.filename } : {}),
+    };
+  }
+  const drive = await driveFor(deps, brandId);
+  const meta = await drive.getFile(src.file_id);
+  return {
+    body: await drive.download(src.file_id, maxBytes),
+    source: { type: 'drive_file', file_id: src.file_id, name: meta.name },
+    filename: meta.name,
+  };
 }
 
 export async function importMedia(
@@ -140,34 +187,8 @@ export async function importMedia(
     const incoming: Incoming[] = [];
     const src = input.source;
 
-    if (src.type === 'url') {
-      const d = await safeFetch(src.url, { maxBytes });
-      incoming.push({
-        body: d.body,
-        source: { type: 'url', url: d.finalUrl },
-        filename: new URL(d.finalUrl).pathname.split('/').pop() || undefined,
-      });
-    } else if (src.type === 'base64') {
-      const clean = src.data.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-      if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean))
-        throw new ToolError(
-          'invalid_base64',
-          'data is not valid base64.',
-          'Send the raw base64 of the file (a data: URL prefix is fine).',
-        );
-      incoming.push({
-        body: Buffer.from(clean, 'base64'),
-        source: { type: 'base64' },
-        ...(src.filename ? { filename: src.filename } : {}),
-      });
-    } else if (src.type === 'drive_file') {
-      const drive = await driveFor(deps, brand.id);
-      const meta = await drive.getFile(src.file_id);
-      incoming.push({
-        body: await drive.download(src.file_id, maxBytes),
-        source: { type: 'drive_file', file_id: src.file_id, name: meta.name },
-        filename: meta.name,
-      });
+    if (src.type !== 'drive_folder') {
+      incoming.push(await readSource(deps, brand.id, src, maxBytes));
     } else {
       if (!src.folder_id && !src.path)
         throw new ToolError(
@@ -206,13 +227,15 @@ export async function importMedia(
   });
 }
 
-async function storeOne(
+export async function storeOne(
   deps: Deps,
   caller: Caller,
   brandId: string,
   item: Incoming,
   tags: string[],
   alt?: string,
+  /** Tags worked out from the probed file (Drive import's auto-tags); replace `tags`. */
+  tagsFor?: (m: { kind: 'image' | 'video'; width: number; height: number }) => string[],
 ): Promise<Record<string, unknown>> {
   if (item.body.length === 0)
     throw new ToolError('empty_file', 'The file is empty.', 'Check the source.');
@@ -254,7 +277,7 @@ async function storeOne(
       key,
       JSON.stringify(item.source),
       item.filename ?? null,
-      tags,
+      tagsFor ? tagsFor({ kind: p.kind, width: p.width, height: p.height }) : tags,
       alt ?? null,
       JSON.stringify(p.details),
     ],
@@ -270,41 +293,80 @@ async function storeOne(
   return mediaView(row!);
 }
 
+/**
+ * The library. order "least_used" puts never-used media first, then the least and longest-ago
+ * used, so posts do not keep repeating the same photo (#34). A "use" is a post that was not
+ * cancelled or rejected.
+ */
 export async function listMedia(
   deps: Deps,
   caller: Caller,
   input: {
     brand: string;
-    tag?: string;
-    unused?: boolean;
-    kind?: 'image' | 'video';
-    cursor?: string;
-    limit?: number;
+    tag?: string | undefined;
+    unused?: boolean | undefined;
+    kind?: 'image' | 'video' | undefined;
+    order?: 'newest' | 'least_used' | undefined;
+    cursor?: string | undefined;
+    limit?: number | undefined;
   },
 ): Promise<Record<string, unknown>> {
   return asActor(caller.actor, async () => {
     const brand = await requireBrand(deps, caller, input.brand);
     const limit = Math.min(input.limit ?? 20, 50);
-    const before = input.cursor
-      ? new Date(Buffer.from(input.cursor, 'base64url').toString())
-      : null;
-    const rows = await many<MediaRow>(
+    const leastUsed = input.order === 'least_used';
+    let before: Date | null = null;
+    let offset = 0;
+    if (input.cursor) {
+      const raw = Buffer.from(input.cursor, 'base64url').toString();
+      if (leastUsed) offset = /^o:\d{1,6}$/.test(raw) ? Number(raw.slice(2)) : NaN;
+      else before = new Date(raw);
+      if (Number.isNaN(offset) || (before && Number.isNaN(before.getTime()))) {
+        throw new ToolError(
+          'invalid_cursor',
+          'The cursor is not valid for this listing.',
+          'Start again without a cursor.',
+        );
+      }
+    }
+    const rows = await many<MediaRow & { times_used: string; last_used_at: Date | null }>(
       deps.db,
-      `SELECT m.* FROM media m WHERE m.brand_id = $1
-         AND ($2::text IS NULL OR $2 = ANY(m.tags))
-         AND ($3::text IS NULL OR m.kind = $3)
-         AND ($4::timestamptz IS NULL OR m.created_at < $4)
-         AND (NOT $5 OR NOT EXISTS (SELECT 1 FROM posts p WHERE p.brand_id = m.brand_id AND m.id = ANY(p.media_ids) AND p.status NOT IN ('cancelled','rejected')))
-       ORDER BY m.created_at DESC LIMIT $6`,
-      [brand.id, input.tag ?? null, input.kind ?? null, before, input.unused ?? false, limit + 1],
+      `SELECT m.*, coalesce(u.n, 0) AS times_used, u.last_at AS last_used_at
+         FROM media m
+         LEFT JOIN LATERAL (
+           SELECT count(*) AS n, max(coalesce(p.scheduled_at, p.created_at)) AS last_at FROM posts p
+            WHERE p.brand_id = m.brand_id AND m.id = ANY(p.media_ids)
+              AND p.status NOT IN ('cancelled','rejected')) u ON true
+        WHERE m.brand_id = $1
+          AND ($2::text IS NULL OR $2 = ANY(m.tags))
+          AND ($3::text IS NULL OR m.kind = $3)
+          AND ($4::timestamptz IS NULL OR m.created_at < $4)
+          AND (NOT $5 OR coalesce(u.n, 0) = 0)
+        ORDER BY ${leastUsed ? 'coalesce(u.n, 0), u.last_at NULLS FIRST, m.created_at DESC, m.id' : 'm.created_at DESC'}
+        LIMIT $6 OFFSET $7`,
+      [
+        brand.id,
+        input.tag ?? null,
+        input.kind ?? null,
+        before,
+        input.unused ?? false,
+        limit + 1,
+        offset,
+      ],
     );
     const page = rows.slice(0, limit);
+    const more = rows.length > limit;
     return {
-      media: page.map(mediaView),
-      next_cursor:
-        rows.length > limit
-          ? Buffer.from(page[page.length - 1]!.created_at.toISOString()).toString('base64url')
-          : null,
+      media: page.map((m) => ({
+        ...mediaView(m),
+        times_used: Number(m.times_used),
+        last_used_at: m.last_used_at ? m.last_used_at.toISOString() : null,
+      })),
+      next_cursor: !more
+        ? null
+        : leastUsed
+          ? Buffer.from(`o:${offset + limit}`).toString('base64url')
+          : Buffer.from(page[page.length - 1]!.created_at.toISOString()).toString('base64url'),
     };
   });
 }

@@ -6,8 +6,9 @@
  *   connected through it, which holds the same Page token). Its tokens are deleted, it is disabled, and posts
  *   still waiting to go out on it are cancelled. The row stays (published posts refer to it).
  * - eraseBrand: everything held for a brand. Media objects are deleted from storage first,
- *   then the brand row, which cascades to accounts, posts, targets, media, renditions,
- *   metrics, approvals and policy.
+ *   (originals, renditions, brand assets such as music and logos), then the brand row, which
+ *   cascades to accounts, posts, targets, media, renditions, assets, studio jobs, metrics,
+ *   approvals and policy.
  *
  * The audit log is append-only by design (it is the accountability record) and keeps what
  * was done and by whom; it never holds tokens.
@@ -107,7 +108,8 @@ export async function eraseBrand(
       );
     }
     const priv = await deps.db.query<{ k: string }>(
-      'SELECT storage_key AS k FROM media WHERE brand_id = $1',
+      `SELECT storage_key AS k FROM media WHERE brand_id = $1
+       UNION SELECT storage_key FROM brand_assets WHERE brand_id = $1`,
       [id],
     );
     const pub = await deps.db.query<{ k: string }>(

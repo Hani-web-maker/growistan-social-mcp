@@ -32,6 +32,9 @@ importers:
       pino:
         specifier: ^10.4.0
         version: 10.4.0
+      playwright-core:
+        specifier: 1.63.0
+        version: 1.63.0
       rate-limiter-flexible:
         specifier: ^11.7.1
         version: 11.7.1
@@ -1588,6 +1591,11 @@ packages:
   pkce-challenge@5.0.2:
     resolution: {integrity: sha512-vCc54+qyIfKC5e2UN28AZKElwqjLINgiIV3RKI8pDu93TjaAJoB3QrgMzEBouy8yOKsXVXdAinO1QArJf9x5WA==}
     engines: {node: '>=16.20.0'}
+
+  playwright-core@1.63.0:
+    resolution: {integrity: sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   postcss@8.5.34:
     resolution: {integrity: sha512-P1Qzj0XXZjMda74C7qiVnBG90UKNbyNUAOeQRBW8X63RsIMV57gevRqjnkELdwtZ/S2/uQFksJhmwuN8xShLPw==}
@@ -3426,6 +3434,8 @@ snapshots:
       thread-stream: 4.2.1
 
   pkce-challenge@5.0.2: {}
+
+  playwright-core@1.63.0: {}
 
   postcss@8.5.34:
     dependencies:

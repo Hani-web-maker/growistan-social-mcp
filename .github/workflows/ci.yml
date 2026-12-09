@@ -40,8 +40,10 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg
+      - run: sudo apt-get update -q && sudo apt-get install -yq ffmpeg fonts-inter fonts-dejavu-core
       - run: pnpm install --frozen-lockfile
+      - name: Chromium for render_graphic (the revision playwright-core pins)
+        run: pnpm exec playwright-core install --with-deps --only-shell chromium
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm format:check
@@ -98,6 +100,18 @@ jobs:
           test "$(curl $R -o /dev/null -w '%{http_code}' -X POST https://social.localhost/mcp)" = 401
           test "$(curl $R -o /dev/null -w '%{http_code}' -X PUT https://media.localhost/x)" = 405
           docker compose ps
+      - name: Media studio inside the image (Chromium as the node user, fonts, ffmpeg filters)
+        run: |
+          docker compose exec -T app node --input-type=module -e "
+            const { renderPages, closeGraphics } = await import('/app/dist/studio/graphics.js');
+            const { pages } = await import('/app/dist/studio/templates.js');
+            const { paletteFor } = await import('/app/dist/studio/color.js');
+            const html = pages('announcement', { headline: 'Growistan نیا رنگ، نئی شروعات' }, { size: '1:1', palette: paletteFor({ primary: '#0B6E4F' }), brand: { name: 'Growistan' }, photos: [] });
+            const [p] = await renderPages(html, '1:1', { sandbox: false, timeoutMs: 30000, concurrency: 1 });
+            if (p.png.length < 5000) throw new Error('blank render');
+            await closeGraphics();
+            console.log('graphics ok', p.png.length);"
+          docker compose exec -T worker sh -c 'fc-list | grep -q Inter && fc-list | grep -q DejaVu && ffmpeg -hide_banner -filters | grep -q sidechaincompress && echo fonts+ffmpeg ok'
       - name: No owner or backup secret inside the app and worker containers
         run: |
           for svc in app worker; do

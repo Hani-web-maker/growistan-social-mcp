@@ -30,6 +30,8 @@ export interface Storage {
   healthy(): Promise<boolean>;
   /** Stream a private object to a local file (videos never sit whole in memory here). */
   getPrivateToFile(key: string, path: string): Promise<void>;
+  /** Stream a local file to the private bucket. */
+  putPrivateFile(key: string, path: string, mime: string): Promise<void>;
   /** Stream a local file to the public bucket; returns its public URL. */
   putPublicFile(key: string, path: string, mime: string): Promise<string>;
   /** Bytes [start, end) of a public object: chunked uploads read one part at a time. */
@@ -115,6 +117,19 @@ export class S3Storage implements Storage {
     await pipeline(res.Body as Readable, createWriteStream(path, { mode: 0o600 }));
   }
 
+  async putPrivateFile(key: string, path: string, mime: string): Promise<void> {
+    const { size } = await stat(path);
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.cfg.S3_BUCKET_PRIVATE,
+        Key: key,
+        Body: createReadStream(path),
+        ContentLength: size,
+        ContentType: mime,
+      }),
+    );
+  }
+
   async putPublicFile(key: string, path: string, mime: string): Promise<string> {
     const { size } = await stat(path);
     await this.s3.send(
@@ -187,6 +202,9 @@ export class MemoryStorage implements Storage {
   }
   async getPrivateToFile(key: string, path: string): Promise<void> {
     await writeFile(path, await this.getPrivate(key), { mode: 0o600 });
+  }
+  async putPrivateFile(key: string, path: string, mime: string): Promise<void> {
+    await this.putPrivate(key, await readFile(path), mime);
   }
   async putPublicFile(key: string, path: string, mime: string): Promise<string> {
     return this.putPublic(key, await readFile(path), mime);

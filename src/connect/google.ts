@@ -147,7 +147,7 @@ export interface DriveFile {
   modifiedTime?: string;
 }
 
-const FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
 function q(s: string): string {
   return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
@@ -209,6 +209,32 @@ export class DriveClient {
       includeItemsFromAllDrives: 'true',
     });
     return (json.files ?? []) as DriveFile[];
+  }
+
+  /**
+   * One page of a folder: its images, videos and subfolders.
+   * https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list
+   */
+  async listFolderPage(
+    folderId: string,
+    pageToken?: string,
+  ): Promise<{ files: DriveFile[]; nextPageToken?: string }> {
+    // Verified 2026-12-08 (files.list): "The maximum value is 1000"; "If nextPageToken is
+    // populated, then this list may be incomplete" (so we page until it is absent, never stop on
+    // a short page); createdTime: "Avoid using this key for queries on large item collections",
+    // hence modifiedTime. search-files guide: "'1234567' in parents" returns direct children
+    // only (subfolders are walked by the caller) and shows `mimeType contains 'image/'`.
+    const json = await this.get('/files', {
+      q: `'${q(folderId)}' in parents and trashed = false and (mimeType contains 'image/' or mimeType contains 'video/' or mimeType = '${FOLDER_MIME}')`,
+      fields: 'nextPageToken,files(id,name,mimeType,size,createdTime,modifiedTime)',
+      orderBy: 'modifiedTime',
+      pageSize: '200',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+      ...(pageToken ? { pageToken } : {}),
+    });
+    const next = typeof json.nextPageToken === 'string' ? json.nextPageToken : undefined;
+    return { files: (json.files ?? []) as DriveFile[], ...(next ? { nextPageToken: next } : {}) };
   }
 
   async getFile(fileId: string): Promise<DriveFile> {

@@ -208,8 +208,9 @@ describe('video failures', () => {
     const id = await importVideo('landscape-4s.mp4');
     await deps.owner.query(
       `INSERT INTO media_renditions (media_id, brand_id, platform, variant, rules_version, status, attempts, lease_owner, lease_until)
-       VALUES ($1, $2, 'instagram', 'reel', $3, 'pending', $4, 'video:dead', now() - interval '1 minute')`,
-      [id, brandId, RULES_VERSION, MAX_ATTEMPTS],
+       VALUES ($1, $2, 'instagram', 'reel', $3, 'pending', $4, 'video:dead', $5)`,
+      // The dead lease ended a minute ago on the worker's clock (not the database's).
+      [id, brandId, RULES_VERSION, MAX_ATTEMPTS, new Date(deps.now().getTime() - 60_000)],
     );
     await new RenditionWorker(deps.worker).tick();
     const r = await deps.owner.query<{ status: string; error_code: string }>(

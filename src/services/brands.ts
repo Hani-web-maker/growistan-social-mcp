@@ -90,6 +90,24 @@ export async function requireBrand(deps: Deps, caller: Caller, ref: string): Pro
   });
 }
 
+/**
+ * Refuse a change to a brand the caller can see but not change (a viewer): a clear error up
+ * front instead of a row-level-security failure half way through.
+ */
+export async function requireWritable(deps: Pick<Deps, 'db'>, brandId: string): Promise<void> {
+  const r = await deps.db.query<{ ok: boolean }>(
+    'SELECT $1::uuid = ANY (app_writable_brands()) AS ok',
+    [brandId],
+  );
+  if (!r.rows[0]?.ok) {
+    throw new ToolError(
+      'forbidden',
+      'You can view this brand but not change it.',
+      'Ask a brand owner or an agency admin to make the change, or to give you the manager role.',
+    );
+  }
+}
+
 export function brandView(b: BrandRow, detail = false): Record<string, unknown> {
   const policy = policyOf(b);
   const base = {

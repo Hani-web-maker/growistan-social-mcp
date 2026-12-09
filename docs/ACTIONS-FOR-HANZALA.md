@@ -288,11 +288,18 @@ The server serves all three pages, so every review form can use these URLs:
 - [ ] When someone asks for deletion, run the RUNBOOK row "Delete data on request" within
       30 days and reply to them.
 
-## 3. Music for make_video
+## 3. Studio: logos and music (per brand, about 10 minutes each)
 
-- [ ] Only use music you have a licence for. Put licensed tracks in the brand kit
-      via `upload_brand_asset kind=music` with the licence note filled in.
-      `make_video` refuses a music bed without a licence note.
+- [ ] **Logo.** Put each brand's logo (a transparent PNG is best) in its Drive or at a public
+      https link and ask Claude: "upload_brand_asset kind=logo for <brand> from <file>". Videos
+      get a watermark and graphics get the logo only once a logo is uploaded.
+- [ ] **Music.** Only use music you hold a licence for (e.g. a paid Artlist/Epidemic Sound
+      plan, or tracks you commissioned). For each track ask Claude to
+      `upload_brand_asset kind=music` with the licence note: who licensed it, which plan, the
+      order or invoice number, and the expiry date if the plan ends. `make_video` refuses music
+      with no licence note, an expired one, or a retired track. When a plan ends, ask Claude to
+      `retire_brand_asset` those tracks.
+- [ ] Videos without music are fine: they get the clips' own sound, or silence.
 
 ---
 
