@@ -20,7 +20,23 @@ export interface ContentFacts {
   alt_text?: string;
   /** Video format, e.g. "reel" or "feed" (platform default if omitted). */
   format?: string;
+  /** Who can see the post (TikTok requires it; YouTube defaults to public). */
+  privacy?: string;
+  /** TikTok comments/duet/stitch switches. */
+  interactions?: Record<string, boolean | undefined>;
+  /** Google Business Profile button type. */
+  call_to_action?: string;
 }
+
+/** Per-platform options and the values each platform accepts. */
+const PRIVACY: Record<string, { values: string[]; required: boolean }> = {
+  tiktok: { values: ['public', 'followers', 'friends', 'private'], required: true },
+  youtube: { values: ['public', 'unlisted', 'private'], required: false },
+};
+const OPTION_PLATFORMS: Record<'interactions' | 'call_to_action', string> = {
+  interactions: 'tiktok',
+  call_to_action: 'gbp',
+};
 
 export type Severity = 'error' | 'auto_fix' | 'warning';
 
@@ -114,11 +130,15 @@ export function validateForPlatform(
     });
   }
 
+  issues.push(...validateOptions(platform, r, content));
+
   if (r.media_required && media.length === 0) {
     issues.push({
       severity: 'error',
       code: 'media_required',
-      message: `${r.label} posts need at least one image.`,
+      message: r.image
+        ? `${r.label} posts need at least one image or video.`
+        : `${r.label} posts need a video.`,
       fix: 'Add media_ids (import_media first), or remove this target.',
     });
   }
@@ -175,8 +195,18 @@ export function validateForPlatform(
       if (vr) issues.push(...validateVideo(vr, m, platform));
       continue;
     }
-    const ratio = m.width / m.height;
     const im = r.image;
+    if (!im) {
+      issues.push({
+        severity: 'error',
+        code: 'image_not_supported',
+        media_id: m.id,
+        message: `${r.label} publishes video only; ${m.id} is an image.`,
+        fix: `Remove the image for ${platform} (make_video turns images into a video).`,
+      });
+      continue;
+    }
+    const ratio = m.width / m.height;
     const changes: string[] = [];
     if (!im.accepted_mimes.value.includes(m.mime)) changes.push(`convert ${m.mime} to JPEG`);
     if (im.min_ratio && ratio < im.min_ratio.value - 0.005) {
@@ -208,6 +238,52 @@ export function validateForPlatform(
         fix: `Call prepare_media with media_id=${m.id} and platforms=["${platform}"] to preview; otherwise it is done automatically at publish time.`,
       });
     }
+  }
+  return issues;
+}
+
+function validateOptions(platform: string, r: PlatformRules, c: ContentFacts): RuleIssue[] {
+  const issues: RuleIssue[] = [];
+  const privacy = PRIVACY[platform];
+  if (c.privacy !== undefined && !privacy) {
+    issues.push({
+      severity: 'error',
+      code: 'option_unsupported',
+      message: `${r.label} has no privacy option.`,
+      fix: `Remove per_platform.${platform}.privacy (it applies to ${Object.keys(PRIVACY).join(' and ')}).`,
+    });
+  } else if (privacy && c.privacy !== undefined && !privacy.values.includes(c.privacy)) {
+    issues.push({
+      severity: 'error',
+      code: 'privacy_invalid',
+      message: `${r.label} does not offer privacy "${c.privacy}".`,
+      fix: `Set per_platform.${platform}.privacy to one of: ${privacy.values.join(', ')}.`,
+    });
+  } else if (privacy?.required && c.privacy === undefined) {
+    issues.push({
+      severity: 'error',
+      code: 'privacy_required',
+      message: `${r.label} needs the brand to choose who can see each post; there is no default.`,
+      fix: `Set per_platform.${platform}.privacy to one of: ${privacy.values.join(', ')} (ask the client if unsure).`,
+    });
+  }
+  for (const [option, only] of Object.entries(OPTION_PLATFORMS)) {
+    if (c[option as keyof typeof OPTION_PLATFORMS] !== undefined && platform !== only) {
+      issues.push({
+        severity: 'error',
+        code: 'option_unsupported',
+        message: `per_platform.${platform}.${option} only applies to ${rulesFor(only).label}.`,
+        fix: `Remove per_platform.${platform}.${option}.`,
+      });
+    }
+  }
+  if (platform === 'gbp' && c.call_to_action && c.call_to_action !== 'CALL' && !c.link) {
+    issues.push({
+      severity: 'error',
+      code: 'cta_needs_link',
+      message: `The ${c.call_to_action} button needs a link.`,
+      fix: 'Set link, or use call_to_action CALL (it dials the number on the profile).',
+    });
   }
   return issues;
 }

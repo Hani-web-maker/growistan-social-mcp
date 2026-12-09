@@ -22,7 +22,9 @@ describe('rules data', () => {
   it('has a source for every fact', () => {
     for (const r of Object.values(RULES)) {
       expect(r.caption_max.source).toBeTruthy();
-      expect(r.image.max_bytes.source).toBeTruthy();
+      if (r.image) expect(r.image.max_bytes.source).toBeTruthy();
+      for (const v of Object.values(r.video?.formats ?? {}))
+        expect(v.max_bytes.source).toBeTruthy();
     }
   });
   it('exposes a compact view and rejects unknown platforms', () => {

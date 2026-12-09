@@ -432,7 +432,15 @@ export async function requestRendition(
     ))!;
   }
   const original = await deps.storage.getPrivate(m.storage_key);
-  const r = await imageRendition(original, rulesFor(platform).image);
+  const rules = rulesFor(platform);
+  if (!rules.image) {
+    throw new ToolError(
+      'image_not_supported',
+      `${rules.label} publishes video only.`,
+      `Remove the image for ${platform}, or turn it into a video with make_video.`,
+    );
+  }
+  const r = await imageRendition(original, rules.image);
   const key = `r/${randomUUID()}.jpg`;
   const url = await deps.storage.putPublic(key, r.body, 'image/jpeg');
   const row = await one<RenditionRow>(
