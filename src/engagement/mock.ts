@@ -6,7 +6,7 @@ import type { EngagementClient, RemoteComment, RemoteReview } from './clients.js
  * added with `comment()`, reviews with `review()`; replies and hides are recorded.
  */
 export class MockEngagement implements EngagementClient {
-  readonly platform = 'mock';
+  constructor(readonly platform: string = 'mock') {}
   readonly comments: Support = { supported: true };
   readonly hide: Support = { supported: true };
   readonly reviews: Support = { supported: true };
