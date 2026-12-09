@@ -1,8 +1,9 @@
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Caller, Deps } from '../context.js';
 import { scrubSecrets } from '../lib/secrets.js';
+import { registerPromptsAndResources } from './prompts.js';
 import {
   audit,
   findBrand,
@@ -86,16 +87,18 @@ import {
   validatePost,
 } from '../services/posts.js';
 
-export const SERVER_INSTRUCTIONS = `Growistan Social: agency social media manager for many brands (Facebook Pages, Instagram, LinkedIn now; more platforms later).
+export const SERVER_INSTRUCTIONS = `Growistan Social: agency social media manager for many brands. Platforms: Facebook Pages, Instagram, Threads, LinkedIn (profile and company page), Google Business Profile, YouTube, TikTok and Pinterest (X only when the operator enables it). get_platform_rules shows which are live and which await platform approval.
 
 How to work:
-1. list_brands → pick the brand (id or slug). get_brand shows its voice, hashtags, time zone and policy.
+1. list_brands → pick the brand (id or slug). get_brand shows its voice, hashtags, time zone, content mix and policy.
 2. list_accounts(brand) shows connected accounts and health. If one is missing or needs reconnect, get_connect_link and give the link to the human.
-3. Media: import_media (Drive path like "Social/Photos", Drive file, public URL or base64) → media_id. prepare_media previews platform crops.
-4. validate_post first, then create_post with an idempotency_key. Times are brand-local unless you pass a timezone: when={type:"at", local:"2026-12-08T10:00"}.
-5. The server enforces each brand's policy (autonomy, caps, duplicates, banned words, kill switch). If a post needs approval, give the approval_url to a human. Never try to work around a block: follow the "fix" in the error.
-6. get_post shows status and live URLs per platform. Scheduled posts publish from the server even when no chat is open.
-Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice).`;
+3. Media: import_media (Drive path like "Social/Photos", Drive file, public URL or base64) → media_id. render_graphic and make_video build branded graphics and videos; prepare_media previews platform crops.
+4. Plan: suggest_slots gives free times that respect caps and spacing; content_mix_report and best_times show what to post and when. Give each post a category.
+5. validate_post first, then create_post with an idempotency_key. Times are brand-local unless you pass a timezone: when={type:"at", local:"2026-12-08T10:00"}.
+6. The server enforces each brand's policy (autonomy, caps, duplicate captions and look-alike photos, banned words, disclaimers, kill switch). If something needs approval the result has an approval_url; approvers are also emailed. Never try to work around a block: follow the "fix" in the error.
+7. Engagement: list_comments and list_reviews are a unified inbox (newest first, needs_reply by default). reply_to_comment / reply_to_review send or, for negative, legal or sensitive items, draft for approval.
+8. Results: get_post, get_metrics, top_posts and weekly_report_data. Scheduled posts publish from the server even when no chat is open.
+Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice). Prompts: daily_posting_run, plan_week, reply_to_new_comments, weekly_client_report, onboard_brand. Resources: rules://platforms, templates://studio, brand://{slug}/kit, brand://{slug}/calendar.`;
 
 const brandArg = z.string().min(1).max(100).describe('Brand id (uuid) or slug, from list_brands.');
 const idem = z
@@ -686,113 +689,6 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     },
   );
 
-  // ---------------- resources ----------------
-
-  server.registerResource(
-    'platform-rules',
-    'rules://platforms',
-    {
-      title: 'Platform rules',
-      description: `Caption/hashtag/media limits per platform, with sources (rules version ${RULES_VERSION}).`,
-      mimeType: 'application/json',
-    },
-    async (uri) => ({
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: 'application/json',
-          text: JSON.stringify({ version: RULES_VERSION, rules: RULES }),
-        },
-      ],
-    }),
-  );
-
-  server.registerResource(
-    'brand-kit',
-    new ResourceTemplate('brand://{slug}/kit', {
-      list: async () => ({
-        resources: (await asActor(caller.actor, () => listBrands(deps.db, caller.brandAccess))).map(
-          (b) => ({
-            uri: `brand://${b.slug}/kit`,
-            name: `${b.name} brand kit`,
-            mimeType: 'application/json',
-          }),
-        ),
-      }),
-    }),
-    {
-      title: 'Brand kit',
-      description: "Voice, colours, fonts, hashtags, do/don't words for a brand.",
-      mimeType: 'application/json',
-    },
-    async (uri, vars) => {
-      const b = await asActor(caller.actor, () => findBrand(deps.db, String(vars.slug)));
-      if (!b || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(b.id)))
-        throw new Error('Brand not found');
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: 'application/json',
-            text: JSON.stringify({
-              name: b.name,
-              profile: b.profile,
-              brand_kit: b.brand_kit,
-              timezone: b.timezone,
-            }),
-          },
-        ],
-      };
-    },
-  );
-
-  // ---------------- prompts ----------------
-
-  server.registerPrompt(
-    'daily_posting_run',
-    {
-      description:
-        "Daily run for one brand: check accounts, pick media, write and schedule today's posts.",
-      argsSchema: { brand: z.string() },
-    },
-    ({ brand }) => ({
-      messages: [
-        {
-          role: 'user',
-          content: {
-            type: 'text',
-            text: `Run today's social posting for brand "${brand}":
-1. get_brand and list_accounts; if any account is unhealthy, stop and report the connect link needed.
-2. list_posts for today and tomorrow; do not double-post.
-3. Pick unused media (list_media unused:true, or import_media from the brand Drive folder).
-4. Write captions in the brand voice, per platform (Instagram: hashtags, no links; LinkedIn: professional; Facebook: conversational, link allowed).
-5. validate_post, then create_post with when={type:"next_slot"} and an idempotency_key like "${brand}-<date>-<n>".
-6. Report what was scheduled (scheduled_local) and any approval_url a human must open.`,
-          },
-        },
-      ],
-    }),
-  );
-
-  server.registerPrompt(
-    'plan_week',
-    {
-      description: 'Plan a week of posts for a brand and create them as drafts or scheduled posts.',
-      argsSchema: { brand: z.string(), week_start: z.string().describe('YYYY-MM-DD') },
-    },
-    ({ brand, week_start }) => ({
-      messages: [
-        {
-          role: 'user',
-          content: {
-            type: 'text',
-            text: `Plan a week of social posts for "${brand}" starting ${week_start}. Read get_brand (voice, services, policy caps) and list_posts for that week first. Propose a mix (educational, project showcase, offer, behind the scenes), respect max_posts_per_day, then create each post with validate_post → create_post using when={type:"at", local:...} in the brand time zone and a unique idempotency_key. Summarise the calendar at the end.`,
-          },
-        },
-      ],
-    }),
-  );
-
-  void compactRules;
+  registerPromptsAndResources(server, deps, caller);
   return server;
 }

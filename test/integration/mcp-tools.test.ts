@@ -310,12 +310,58 @@ describe('resources and prompts', () => {
     const kit = await client.readResource({ uri: 'brand://tools-brand/kit' });
     expect((kit.contents[0] as { text: string }).text).toContain('#growistan');
     const listed = await client.listResources();
-    expect(listed.resources.map((r) => r.uri)).toContain('brand://tools-brand/kit');
+    expect(listed.resources.map((r) => r.uri)).toEqual(
+      expect.arrayContaining([
+        'brand://tools-brand/kit',
+        'brand://tools-brand/calendar',
+        'rules://platforms',
+        'templates://studio',
+      ]),
+    );
+    const tpl = JSON.parse(
+      (
+        (await client.readResource({ uri: 'templates://studio' })).contents[0] as {
+          text: string;
+        }
+      ).text,
+    );
+    expect(Object.keys(tpl.graphic_templates)).toContain('before_after');
+    expect(tpl.content_categories).toContain('educational');
+    const cal = JSON.parse(
+      (
+        (await client.readResource({ uri: 'brand://tools-brand/calendar' })).contents[0] as {
+          text: string;
+        }
+      ).text,
+    );
+    expect(cal.brand).toBe('tools-brand');
+    expect(Array.isArray(cal.posts)).toBe(true);
+    await expect(client.readResource({ uri: 'brand://nobody-brand/calendar' })).rejects.toThrow();
   });
 
   it('offers the daily run and weekly plan prompts', async () => {
     const prompts = (await client.listPrompts()).prompts.map((p) => p.name);
-    expect(prompts).toEqual(expect.arrayContaining(['daily_posting_run', 'plan_week']));
+    expect(prompts).toEqual(
+      expect.arrayContaining([
+        'daily_posting_run',
+        'plan_week',
+        'reply_to_new_comments',
+        'weekly_client_report',
+        'onboard_brand',
+      ]),
+    );
+    for (const [name, args, needle] of [
+      ['reply_to_new_comments', { brand: 'tools-brand' }, 'list_comments'],
+      ['weekly_client_report', { brand: 'tools-brand' }, 'weekly_report_data'],
+      ['onboard_brand', { name: 'Acme Builders' }, 'get_connect_link'],
+      ['plan_week', { brand: 'tools-brand', week_start: '2026-12-14' }, 'suggest_slots'],
+    ] as const) {
+      const got = await client.getPrompt({ name, arguments: args });
+      expect(JSON.stringify(got.messages), name).toContain(needle);
+    }
+    await expect(
+      client.getPrompt({ name: 'plan_week', arguments: { brand: 'x', week_start: 'monday' } }),
+    ).rejects.toThrow();
     const p = await client.getPrompt({
       name: 'daily_posting_run',
       arguments: { brand: 'tools-brand' },
@@ -326,6 +372,46 @@ describe('resources and prompts', () => {
       arguments: { brand: 'tools-brand', week_start: '2026-12-14' },
     });
     expect(w.messages.length).toBeGreaterThan(0);
+  });
+});
+
+describe('manager tools through MCP (#35-#39)', () => {
+  it('lists the engagement, analytics and calendar tools with the right hints', async () => {
+    const { tools } = await client.listTools();
+    const by = new Map(tools.map((t) => [t.name, t]));
+    const read = [
+      'list_comments',
+      'list_reviews',
+      'top_posts',
+      'best_times',
+      'weekly_report_data',
+      'suggest_slots',
+      'content_mix_report',
+    ];
+    const write = ['reply_to_comment', 'reply_to_review', 'hide_comment'];
+    for (const name of read) expect(by.get(name)?.annotations?.readOnlyHint, name).toBe(true);
+    for (const name of write) {
+      expect(by.get(name)?.annotations?.readOnlyHint, name).not.toBe(true);
+      expect(by.get(name)!.inputSchema.properties, name).toHaveProperty('idempotency_key');
+    }
+  });
+
+  it('answers the calendar and analytics tools for a brand with no history', async () => {
+    const slots = await call('suggest_slots', { brand: 'tools-brand', days: 3, count: 3 });
+    expect(slots.error, JSON.stringify(slots.body)).toBe(false);
+    expect(slots.body.slots.length).toBeGreaterThan(0);
+    const best = await call('best_times', { brand: 'tools-brand' });
+    expect(best.error, JSON.stringify(best.body)).toBe(false);
+    const mix = await call('content_mix_report', { brand: 'tools-brand' });
+    expect(mix.error, JSON.stringify(mix.body)).toBe(false);
+    const inbox = await call('list_comments', { brand: 'tools-brand' });
+    expect(inbox.error, JSON.stringify(inbox.body)).toBe(false);
+    const bad = await call('reply_to_comment', {
+      brand: 'tools-brand',
+      item_id: '00000000-0000-0000-0000-000000000000',
+      text: 'Thanks!',
+    });
+    expect(bad.error).toBe(true);
   });
 });
 
