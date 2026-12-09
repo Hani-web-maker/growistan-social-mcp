@@ -251,7 +251,7 @@ export const ListInboxInput = z.object({
 const STATUS_FILTER: Record<string, string> = {
   needs_reply: 'i.needs_reply',
   open: "i.status = 'open'",
-  awaiting_approval: "i.status IN ('reply_pending_approval', 'reply_queued')",
+  awaiting_approval: "i.status IN ('reply_pending_approval', 'reply_queued', 'reply_sending')",
   replied: "i.status = 'replied'",
   hidden: 'i.hidden',
   all: 'true',
@@ -322,7 +322,7 @@ async function listInbox(
     const counts = await one<{ needs_reply: string; awaiting: string }>(
       deps.db,
       `SELECT count(*) FILTER (WHERE needs_reply)::text AS needs_reply,
-              count(*) FILTER (WHERE status IN ('reply_pending_approval', 'reply_queued'))::text AS awaiting
+              count(*) FILTER (WHERE status IN ('reply_pending_approval', 'reply_queued', 'reply_sending'))::text AS awaiting
          FROM inbox_items WHERE brand_id = $1 AND kind = $2 AND NOT mine`,
       [brand.id, kind],
     );
@@ -441,6 +441,23 @@ function clientFor(deps: Deps, item: InboxRow, need: 'reply' | 'hide'): Engageme
   return client;
 }
 
+/** How long a claimed send may take before it counts as interrupted. */
+const SEND_LEASE_MS = 5 * 60_000;
+
+/**
+ * Claim an item for sending: one atomic status change, so two workers (or a worker and a tool
+ * call) can never both send. Returns null when someone else holds it or its status moved on.
+ */
+async function claimReply(deps: Deps, id: string, from: string[]): Promise<InboxRow | null> {
+  const row = await one<InboxRow>(
+    deps.db,
+    `UPDATE inbox_items SET status = 'reply_sending', reply_next_at = $3, updated_at = now()
+      WHERE id = $1 AND status = ANY($2::text[]) RETURNING *`,
+    [id, from, new Date(deps.now().getTime() + SEND_LEASE_MS)],
+  );
+  return row ?? null;
+}
+
 /** Send one reply through the platform and record it (in the brand's scope). */
 async function sendReply(deps: Deps, item: InboxRow, text: string, by: string): Promise<void> {
   const client = clientFor(deps, item, 'reply');
@@ -478,7 +495,7 @@ async function reply(
         'That is the brand’s own comment.',
         'Pick a comment from someone else.',
       );
-    if (item.status === 'replied' || item.status === 'reply_queued')
+    if (['replied', 'reply_queued', 'reply_sending'].includes(item.status))
       throw new ToolError(
         'already_replied',
         `This ${kind} was already answered${item.reply_text ? `: "${item.reply_text}"` : ''}.`,
@@ -543,9 +560,20 @@ async function reply(
           'The reply was drafted for a human. Give them approval_url (it is also emailed to the brand’s owners and managers); it is sent once approved.',
       };
     }
+    const claimed = await claimReply(deps, item.id, [item.status]);
+    if (!claimed)
+      throw new ToolError(
+        'already_replied',
+        `This ${kind} is being answered or changed right now.`,
+        `Call list_${kind}s again to see its status.`,
+      );
     try {
-      await sendReply(deps, item, text, by);
+      await sendReply(deps, claimed, text, by);
     } catch (err) {
+      await deps.db.query(
+        "UPDATE inbox_items SET status = $2, reply_next_at = NULL, updated_at = now() WHERE id = $1 AND status = 'reply_sending'",
+        [item.id, item.status],
+      );
       if (err instanceof AdapterError) {
         await audit(deps.db, {
           brandId: brand.id,
@@ -635,6 +663,22 @@ export async function hideComment(
 
 /** Worker: send replies a human approved. Retries every 10 minutes, at most 5 times. */
 export async function sendQueuedReplies(deps: Deps, limit = 10): Promise<number> {
+  const expired = await many<{ item_id: string; brand_id: string }>(
+    deps.db,
+    'SELECT * FROM worker_expire_reply_leases($1)',
+    [deps.now()],
+  );
+  for (const e of expired)
+    await withScope({ user: WORKER, brandId: e.brand_id }, () =>
+      audit(deps.db, {
+        brandId: e.brand_id,
+        actor: { id: WORKER, type: 'system' },
+        action: 'engagement.reply_interrupted',
+        target: e.item_id,
+        result: 'error',
+        detail: { message: 'Sending was interrupted; check the platform before replying again.' },
+      }),
+    );
   const due = await many<{ item_id: string; brand_id: string }>(
     deps.db,
     'SELECT * FROM worker_replies_due($1, $2)',
@@ -642,12 +686,16 @@ export async function sendQueuedReplies(deps: Deps, limit = 10): Promise<number>
   );
   for (const d of due) {
     await withScope({ user: WORKER, brandId: d.brand_id }, async () => {
-      const item = await one<InboxRow & { reply_attempts: number }>(
-        deps.db,
-        "SELECT * FROM inbox_items WHERE id = $1 AND status = 'reply_queued'",
-        [d.item_id],
-      );
-      if (!item?.draft_reply) return;
+      const item = (await claimReply(deps, d.item_id, ['reply_queued'])) as
+        (InboxRow & { reply_attempts: number }) | null;
+      if (!item) return; // another worker has it
+      if (!item.draft_reply) {
+        await deps.db.query(
+          "UPDATE inbox_items SET status = 'reply_failed', reply_error = 'No reply text was approved.' WHERE id = $1",
+          [item.id],
+        );
+        return;
+      }
       try {
         await sendReply(deps, item, item.draft_reply, 'approved reply');
         await audit(deps.db, {
@@ -663,7 +711,7 @@ export async function sendQueuedReplies(deps: Deps, limit = 10): Promise<number>
         const final = attempts >= 5 || (err instanceof AdapterError && !err.retryable);
         await deps.db.query(
           `UPDATE inbox_items SET reply_attempts = $2, reply_error = $3,
-                  status = CASE WHEN $4 THEN 'reply_failed' ELSE status END,
+                  status = CASE WHEN $4 THEN 'reply_failed' ELSE 'reply_queued' END,
                   reply_next_at = $5::timestamptz + make_interval(mins => 10 * $2), updated_at = now()
             WHERE id = $1`,
           [item.id, attempts, (err as Error).message.slice(0, 500), final, deps.now()],

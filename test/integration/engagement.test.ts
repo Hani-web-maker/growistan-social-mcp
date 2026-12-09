@@ -331,6 +331,62 @@ describe('replies under the policy', () => {
     );
     expect(audit.rows[0]!.result).toBe('error');
   });
+
+  it('two workers racing for one approved reply send it exactly once', async () => {
+    const n = byText(
+      (await inbox('list_comments', { status: 'all' })).items,
+      'Worst service, still waiting for my refund',
+    );
+    await deps.owner.query(
+      `UPDATE inbox_items SET status = 'reply_queued', draft_reply = 'Sorry, we will call you today.',
+              reply_attempts = 0, reply_next_at = NULL WHERE id = $1`,
+      [n.item_id],
+    );
+    const before = deps.mockEngagement.replies.length;
+    await Promise.all([
+      sendQueuedReplies(deps.worker),
+      sendQueuedReplies(deps.worker),
+      sendQueuedReplies(deps.worker),
+    ]);
+    expect(deps.mockEngagement.replies.length - before).toBe(1);
+    const row = await deps.owner.query('SELECT status FROM inbox_items WHERE id = $1', [n.item_id]);
+    expect(row.rows[0]!.status).toBe('replied');
+  });
+
+  it('a send interrupted by a crash fails with a check-first note instead of sending again', async () => {
+    const n = byText(
+      (await inbox('list_comments', { status: 'all' })).items,
+      'Worst service, still waiting for my refund',
+    );
+    // A worker claimed it and died before recording the outcome.
+    await deps.owner.query(
+      `UPDATE inbox_items SET status = 'reply_sending', draft_reply = 'Sorry again.',
+              reply_next_at = $2 WHERE id = $1`,
+      [n.item_id, new Date(deps.clock.now.getTime() - 60_000)],
+    );
+    const busy = await mcp.call('reply_to_comment', {
+      brand: 'eng-brand',
+      item_id: n.item_id,
+      text: 'Hello',
+    });
+    expect(busy.body.error).toBe('already_replied');
+    const before = deps.mockEngagement.replies.length;
+    await sendQueuedReplies(deps.worker);
+    expect(deps.mockEngagement.replies.length).toBe(before);
+    const row = await deps.owner.query(
+      'SELECT status, reply_error FROM inbox_items WHERE id = $1',
+      [n.item_id],
+    );
+    expect(row.rows[0]).toMatchObject({
+      status: 'reply_failed',
+      reply_error: expect.stringContaining('check the platform'),
+    });
+    const audit = await deps.owner.query(
+      "SELECT 1 FROM audit_log WHERE target = $1 AND action = 'engagement.reply_interrupted'",
+      [n.item_id],
+    );
+    expect(audit.rowCount).toBe(1);
+  });
 });
 
 describe('moderation', () => {
