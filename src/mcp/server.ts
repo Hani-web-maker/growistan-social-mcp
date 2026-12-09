@@ -6,11 +6,9 @@ import { scrubSecrets } from '../lib/secrets.js';
 import { registerPromptsAndResources } from './prompts.js';
 import {
   audit,
-  findBrand,
   getGlobalKill,
   IdempotencyConflict,
   listAudit,
-  listBrands,
   setGlobalKill,
   withIdempotency,
 } from '../db/repo.js';
