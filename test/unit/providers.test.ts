@@ -55,8 +55,8 @@ describe('OAuth helpers', () => {
   it('parses token responses and registers every token for scrubbing', () => {
     const t = tokenSet(
       {
-        access_token: 'acc-123456789',
-        refresh_token: 'ref-123456789',
+        access_token: 'fake-access-aaaa',
+        refresh_token: 'fake-refresh-bbbb',
         expires_in: 3600,
         refresh_token_expires_in: 86400,
         scope: 'a,b c',
@@ -64,13 +64,15 @@ describe('OAuth helpers', () => {
       now,
     )!;
     expect(t).toEqual({
-      accessToken: 'acc-123456789',
-      refreshToken: 'ref-123456789',
+      accessToken: 'fake-access-aaaa',
+      refreshToken: 'fake-refresh-bbbb',
       expiresAt: new Date(NOW.getTime() + 3_600_000),
       refreshExpiresAt: new Date(NOW.getTime() + 86_400_000),
       scopes: ['a', 'b', 'c'],
     });
-    expect(scrubSecrets('x acc-123456789 ref-123456789')).not.toContain('123456789');
+    expect(scrubSecrets('x fake-access-aaaa fake-refresh-bbbb')).not.toMatch(
+      /fake-(access|refresh)/,
+    );
     expect(tokenSet({ error: 'nope' }, now)).toBeNull();
     expect(tokenSet({ access_token: 'only-access-token' }, now)).toEqual({
       accessToken: 'only-access-token',

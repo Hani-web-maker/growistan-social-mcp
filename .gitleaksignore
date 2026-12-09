@@ -1,0 +1,8 @@
+# Fake OAuth fixture values in a unit test (not real credentials), committed in
+# ef6d6b5 and replaced with low-entropy placeholders in the next commit. The
+# scan covers full history, so these exact historical findings are ignored by
+# fingerprint only; any new finding still fails CI.
+ef6d6b5777eb1a6b8ca5ccd7ee6e812c60fb5a9b:test/unit/providers.test.ts:generic-api-key:58
+ef6d6b5777eb1a6b8ca5ccd7ee6e812c60fb5a9b:test/unit/providers.test.ts:generic-api-key:59
+ef6d6b5777eb1a6b8ca5ccd7ee6e812c60fb5a9b:test/unit/providers.test.ts:generic-api-key:67
+ef6d6b5777eb1a6b8ca5ccd7ee6e812c60fb5a9b:test/unit/providers.test.ts:generic-api-key:68
