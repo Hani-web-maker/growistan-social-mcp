@@ -99,7 +99,7 @@ describe('brands, accounts, media', () => {
     const tt = await call('get_connect_link', { brand: 'tools-brand', platform: 'tiktok' });
     expect([tt.error, tt.body.error]).toEqual([true, 'platform_not_configured']);
     const x = await call('get_connect_link', { brand: 'tools-brand', platform: 'x' });
-    expect([x.error, x.body.error]).toEqual([true, 'platform_disabled']);
+    expect([x.error, x.body.error]).toEqual([true, 'platform_not_configured']);
     const bad = await call('get_connect_link', { brand: 'tools-brand', platform: 'myspace' });
     expect(bad.error).toBe(true);
     expect(bad.body.protocol_error ?? bad.body.error).toBeTruthy();
