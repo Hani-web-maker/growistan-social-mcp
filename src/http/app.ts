@@ -1,3 +1,6 @@
+import { safeEqual, sha256Hex } from '../lib/crypto.js';
+import { HttpCounters, metricsText } from '../ops/metrics.js';
+import { opsSnapshot, readiness } from '../ops/snapshot.js';
 import { reportRoutes } from './report-routes.js';
 import { callerFor } from '../auth/people.js';
 import { randomUUID } from 'node:crypto';
@@ -89,6 +92,8 @@ export function createApp(
   const issuer = new URL(deps.cfg.PUBLIC_BASE_URL);
   const resource = new URL(mcpResourceUrl(deps.cfg));
 
+  const httpCounters = new HttpCounters();
+
   // Request id + access log (no query strings, no tokens).
   app.use((req: Request, res: Response, next: NextFunction) => {
     const id =
@@ -100,6 +105,12 @@ export function createApp(
     res.setHeader('X-Request-Id', id);
     const start = process.hrtime.bigint();
     res.on('finish', () => {
+      httpCounters.observe(
+        req.method,
+        req.path,
+        res.statusCode,
+        Number(process.hrtime.bigint() - start) / 1e6,
+      );
       deps.log.info(
         {
           req: id,
@@ -133,6 +144,36 @@ export function createApp(
       );
     const okAll = Object.values(checks).every(Boolean);
     res.status(okAll ? 200 : 503).json({ ok: okAll, checks, version: '0.1.0' });
+  });
+
+  // Readiness (#43): database, storage, Redis and every migration of this build applied.
+  app.get('/ready', async (_req, res) => {
+    const r = await readiness(
+      deps,
+      opts.redis ? () => opts.redis!.ping().then((p) => p === 'PONG') : undefined,
+    );
+    res.status(r.ready ? 200 : 503).json(r);
+  });
+
+  // Prometheus metrics (#43), behind a bearer token; 404 when METRICS_TOKEN is not set.
+  app.get('/metrics', async (req, res) => {
+    const want = deps.cfg.METRICS_TOKEN;
+    if (!want) return void res.status(404).json({ error: 'not_found' });
+    const got = /^Bearer (.+)$/.exec(req.headers.authorization ?? '')?.[1] ?? '';
+    if (!safeEqual(sha256Hex(got), sha256Hex(want))) {
+      res.setHeader('WWW-Authenticate', 'Bearer');
+      return void res.status(401).json({ error: 'unauthorized' });
+    }
+    const mem = process.memoryUsage();
+    res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(
+      metricsText(await opsSnapshot(deps), httpCounters, deps.now(), {
+        uptimeS: process.uptime(),
+        rssBytes: mem.rss,
+        heapBytes: mem.heapUsed,
+      }),
+    );
   });
 
   app.get('/', (_req, res) =>
