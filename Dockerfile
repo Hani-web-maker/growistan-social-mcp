@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # One image runs both processes: `node dist/main.js` (web + /mcp) and `node dist/worker-main.js`.
-FROM node:22-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 RUN corepack enable
 COPY package.json pnpm-lock.yaml ./
@@ -9,7 +9,7 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN pnpm build && pnpm prune --prod
 
-FROM node:22-bookworm-slim
+FROM node:26-bookworm-slim
 # ffmpeg/ffprobe: video conversion and make_video. Fonts for captions, cards and graphics:
 # Inter (Latin) and DejaVu (also Arabic script, so Urdu captions render).
 # Security updates first, then the packages. npm, npx and corepack are removed: the app never
