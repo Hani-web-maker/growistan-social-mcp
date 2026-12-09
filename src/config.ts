@@ -18,6 +18,10 @@ const csvWithDefault = (def: string) =>
     );
 const csv = csvWithDefault('');
 
+/** Where a platform stands with its API approval (src/rules/access.ts). */
+const approval = (def: 'pending' | 'development' | 'approved') =>
+  z.enum(['pending', 'development', 'approved']).default(def);
+
 const optionalString = z
   .string()
   .optional()
@@ -102,6 +106,39 @@ const EnvSchema = z.object({
     .regex(/^\d{6}$/)
     .default('202609'),
 
+  /**
+   * LinkedIn company pages need the Community Management API, which LinkedIn only grants to an
+   * app that has no other product: a second LinkedIn app (docs/setup/PLATFORMS.md).
+   */
+  LINKEDIN_ORG_CLIENT_ID: optionalString,
+  LINKEDIN_ORG_CLIENT_SECRET: optionalString,
+  LINKEDIN_CMA_ACCESS: approval('pending'),
+
+  /** Google Business Profile: the same Google OAuth client; API access is granted per project. */
+  GBP_API_ACCESS: approval('pending'),
+  /** YouTube: the same Google OAuth client. Until the API audit, uploads are private. */
+  YOUTUBE_API_AUDIT: approval('development'),
+
+  TIKTOK_CLIENT_KEY: optionalString,
+  TIKTOK_CLIENT_SECRET: optionalString,
+  /** Until TikTok's audit, posts are private (SELF_ONLY) and few users can connect. */
+  TIKTOK_AUDIT: approval('pending'),
+
+  PINTEREST_APP_ID: optionalString,
+  PINTEREST_APP_SECRET: optionalString,
+  /** `development` = Trial access: writes go to the Pinterest sandbox. */
+  PINTEREST_ACCESS: approval('pending'),
+
+  THREADS_APP_ID: optionalString,
+  THREADS_APP_SECRET: optionalString,
+  /** `development`: only Threads testers of the app can connect. */
+  THREADS_APP_REVIEW: approval('development'),
+
+  /** X is off unless switched on (paid API; owner's decision). */
+  X_ENABLED: bool,
+  X_CLIENT_ID: optionalString,
+  X_CLIENT_SECRET: optionalString,
+
   /** Shown on /legal/* pages (the privacy policy, terms and data-deletion pages). */
   LEGAL_ENTITY_NAME: z.string().min(1).max(200).default('Growistan Ventures'),
   /** Contact address on the legal pages; without it they point to growistan.com. */
@@ -164,6 +201,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     cfg.S3_SECRET_ACCESS_KEY,
     cfg.META_APP_SECRET,
     cfg.LINKEDIN_CLIENT_SECRET,
+    cfg.LINKEDIN_ORG_CLIENT_SECRET,
+    cfg.TIKTOK_CLIENT_SECRET,
+    cfg.PINTEREST_APP_SECRET,
+    cfg.THREADS_APP_SECRET,
+    cfg.X_CLIENT_SECRET,
     urlPassword(cfg.DATABASE_URL),
     urlPassword(cfg.REDIS_URL),
     ...cfg.ENCRYPTION_KEYS.split(',').map((p) => p.slice(p.indexOf(':') + 1).trim()),

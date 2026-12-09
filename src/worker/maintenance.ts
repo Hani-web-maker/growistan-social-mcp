@@ -3,7 +3,8 @@ import { audit, many, markAccountError, one, type AccountRow } from '../db/repo.
 import { withScope } from '../db/scope.js';
 import { WORKER_PRINCIPAL } from './publisher.js';
 import type { Alerter } from '../lib/alerts.js';
-import { accessToken } from '../services/accounts.js';
+import { AdapterError } from '../adapters/types.js';
+import { accessToken, renewIfAging, selfRefreshing } from '../services/accounts.js';
 
 /**
  * Account health: once a day per account, ask the platform whether the token still works.
@@ -30,7 +31,29 @@ async function checkOne(deps: Deps, alert: Alerter, accountId: string, now: Date
   const a = await one<AccountRow>(deps.db, 'SELECT * FROM accounts WHERE id = $1', [accountId]);
   if (!a) return;
   await deps.db.query('UPDATE accounts SET last_checked_at = $2 WHERE id = $1', [a.id, now]);
-  if (a.token_expires_at && a.token_expires_at.getTime() < now.getTime()) {
+  if (selfRefreshing(a.platform)) {
+    // Short access tokens are normal here (X: 2 h): renew instead of declaring them expired.
+    try {
+      if (await renewIfAging(deps, a)) {
+        await audit(deps.db, {
+          brandId: a.brand_id,
+          actor: { id: 'system:health', type: 'system' },
+          action: 'account.token_renewed',
+          target: a.id,
+          result: 'ok',
+          detail: { platform: a.platform },
+        });
+      }
+    } catch (err) {
+      if (err instanceof AdapterError && err.needsReconnect) {
+        await alert(`${a.platform} account needs reconnect`, `${a.display_name}: ${err.message}`, {
+          account: a.id,
+        });
+        return;
+      }
+      deps.log.warn({ err, account: a.id }, 'token renewal failed (will retry tomorrow)');
+    }
+  } else if (a.token_expires_at && a.token_expires_at.getTime() < now.getTime()) {
     await markAccountError(deps.db, a.brand_id, a.id, 'Token expired.', true);
     await alert(
       `${a.platform} token expired`,
@@ -39,7 +62,7 @@ async function checkOne(deps: Deps, alert: Alerter, accountId: string, now: Date
     );
     return;
   }
-  await warnExpiry(deps, alert, a, now);
+  if (!selfRefreshing(a.platform)) await warnExpiry(deps, alert, a, now);
   const adapter = deps.adapters.get(a.platform);
   if (!adapter?.checkHealth) return;
   try {

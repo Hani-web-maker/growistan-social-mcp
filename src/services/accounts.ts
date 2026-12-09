@@ -8,6 +8,9 @@ import { CONNECT_PLATFORMS, type ConnectPlatform } from '../domain.js';
 import { randomToken, sha256Hex } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
 import { GoogleAuthError, GoogleClient } from '../connect/google.js';
+import type { OAuthProvider } from '../connect/oauth.js';
+import { buildProviders, type Providers } from '../connect/providers.js';
+import { AdapterError } from '../adapters/types.js';
 import { requireBrand } from './brands.js';
 import { registerToken } from '../lib/secrets.js';
 import { requireLiveApi } from '../rules/access.js';
@@ -74,6 +77,95 @@ export async function upsertAccount(
   return updated!;
 }
 
+const providerCache = new WeakMap<object, Providers>();
+
+/** Connect providers of the Milestone C platforms (connect/providers.ts), one set per config. */
+export function providersFor(deps: Pick<Deps, 'cfg' | 'fetchFn' | 'now'>): Providers {
+  let p = providerCache.get(deps.cfg);
+  if (!p) {
+    p = buildProviders(deps.cfg, deps.fetchFn, deps.now);
+    providerCache.set(deps.cfg, p);
+  }
+  return p;
+}
+
+const DEFAULT_REFRESH_BEFORE_MS = 5 * 60_000;
+
+/**
+ * Refresh a token that is near expiry. Accounts connected by one sign-in (several boards,
+ * locations or pages) share the grant, recorded as `meta.grant`; they are locked together and all
+ * get the new tokens, because a rotating refresh token used for one would break the others. The
+ * lock also stops two workers from refreshing the same grant at once.
+ */
+async function refreshShared(
+  deps: Deps,
+  account: AccountRow,
+  provider: OAuthProvider,
+  before: number,
+): Promise<string> {
+  const grant = typeof account.meta.grant === 'string' ? account.meta.grant : null;
+  const outcome = await tx(deps.db, async (c) => {
+    const rows = (
+      await c.query<AccountRow>(
+        grant
+          ? `SELECT * FROM accounts WHERE brand_id = $1 AND platform = $2 AND meta->>'grant' = $3
+              ORDER BY id FOR UPDATE`
+          : 'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2 FOR UPDATE',
+        grant ? [account.brand_id, account.platform, grant] : [account.brand_id, account.id],
+      )
+    ).rows;
+    const cur = rows.find((r) => r.id === account.id) ?? rows[0];
+    if (!cur?.token_ciphertext) return { reconnect: 'The account has no token.' } as const;
+    // Another worker refreshed while we waited for the lock.
+    if (cur.token_expires_at && cur.token_expires_at.getTime() - deps.now().getTime() > before) {
+      return { token: openToken(deps, cur.token_ciphertext, aad(cur.id, 'access')) } as const;
+    }
+    const refresh = cur.refresh_ciphertext
+      ? openToken(deps, cur.refresh_ciphertext, aad(cur.id, 'refresh'))
+      : null;
+    const access = openToken(deps, cur.token_ciphertext, aad(cur.id, 'access'));
+    let t;
+    try {
+      t = await provider.refresh!(refresh, access);
+    } catch (err) {
+      if (err instanceof AdapterError && err.needsReconnect) {
+        await c.query(
+          `UPDATE accounts SET status = 'needs_reconnect', last_error = $2, last_error_at = now(), updated_at = now()
+            WHERE id = ANY($1::uuid[])`,
+          [rows.map((r) => r.id), err.message],
+        );
+        return { reconnect: err.message } as const;
+      }
+      throw err;
+    }
+    for (const r of rows) {
+      await c.query(
+        `UPDATE accounts SET token_ciphertext = $2, token_expires_at = $3,
+                refresh_ciphertext = COALESCE($4, refresh_ciphertext),
+                refresh_expires_at = COALESCE($5, refresh_expires_at),
+                last_error = NULL, updated_at = now()
+          WHERE id = $1`,
+        [
+          r.id,
+          sealToken(deps, t.accessToken, aad(r.id, 'access')),
+          t.expiresAt,
+          t.refreshToken ? sealToken(deps, t.refreshToken, aad(r.id, 'refresh')) : null,
+          t.refreshExpiresAt ?? null,
+        ],
+      );
+    }
+    return { token: t.accessToken } as const;
+  });
+  if ('reconnect' in outcome) {
+    throw new AdapterError(
+      'auth',
+      `${provider.label} access ended: ${outcome.reconnect}`,
+      `Reconnect it with get_connect_link (platform "${provider.platform}") and send the link to the account owner.`,
+    );
+  }
+  return outcome.token;
+}
+
 /** Decrypted access token for publishing. Google tokens are refreshed when close to expiry. */
 export async function accessToken(deps: Deps, account: AccountRow): Promise<string> {
   if (!account.token_ciphertext) {
@@ -88,6 +180,13 @@ export async function accessToken(deps: Deps, account: AccountRow): Promise<stri
       account.token_expires_at &&
       account.token_expires_at.getTime() - deps.now().getTime() > 120_000;
     if (!fresh) return refreshGoogle(deps, account);
+  }
+  const provider = providersFor(deps).get(account.platform);
+  if (provider?.refresh && account.token_expires_at) {
+    const before = provider.refreshBeforeMs ?? DEFAULT_REFRESH_BEFORE_MS;
+    if (account.token_expires_at.getTime() - deps.now().getTime() <= before) {
+      return refreshShared(deps, account, provider, before);
+    }
   }
   return openToken(deps, account.token_ciphertext, aad(account.id, 'access'));
 }
@@ -130,11 +229,51 @@ async function refreshGoogle(deps: Deps, account: AccountRow): Promise<string> {
   }
 }
 
+/** Platforms whose access tokens this server refreshes by itself. */
+const AUTO_REFRESH = new Set([
+  'google_drive',
+  'gbp',
+  'youtube',
+  'tiktok',
+  'pinterest',
+  'threads',
+  'x',
+]);
+
+export function selfRefreshing(platform: string): boolean {
+  return AUTO_REFRESH.has(platform);
+}
+
+/** Renew a refresh token this many days before it would lapse (Pinterest: 60-day window). */
+export const RENEW_BEFORE_DAYS = 14;
+
+/**
+ * Daily upkeep for self-refreshing accounts, so a quiet account never loses access: refresh
+ * when the access token is due (Threads: last week of 60 days) or the refresh token is within
+ * RENEW_BEFORE_DAYS of lapsing. Returns whether it refreshed. Throws AdapterError('auth') when
+ * the platform refused, after marking the account(s) needs_reconnect.
+ */
+export async function renewIfAging(deps: Deps, a: AccountRow): Promise<boolean> {
+  const provider = providersFor(deps).get(a.platform);
+  if (!provider?.refresh) return false;
+  const now = deps.now().getTime();
+  const before = provider.refreshBeforeMs ?? DEFAULT_REFRESH_BEFORE_MS;
+  const accessDue = a.token_expires_at !== null && a.token_expires_at.getTime() - now <= before;
+  const refreshAging =
+    a.refresh_expires_at !== null &&
+    a.refresh_expires_at.getTime() - now <= RENEW_BEFORE_DAYS * 86_400_000;
+  if (!accessDue && !refreshAging) return false;
+  await refreshShared(deps, a, provider, refreshAging ? Number.POSITIVE_INFINITY : before);
+  return true;
+}
+
 export function accountHealth(a: AccountRow, now: Date): Record<string, unknown> {
   const warnings: string[] = [];
   let tokenDaysLeft: number | null = null;
-  if (a.token_expires_at && a.platform !== 'google_drive') {
-    tokenDaysLeft = Math.floor((a.token_expires_at.getTime() - now.getTime()) / 86_400_000);
+  // Refreshable tokens renew themselves: what can run out is the refresh token (if it expires).
+  const expiresAt = AUTO_REFRESH.has(a.platform) ? a.refresh_expires_at : a.token_expires_at;
+  if (expiresAt) {
+    tokenDaysLeft = Math.floor((expiresAt.getTime() - now.getTime()) / 86_400_000);
     if (tokenDaysLeft < 0) warnings.push('Token has expired: reconnect.');
     else if (tokenDaysLeft <= 14)
       warnings.push(`Token expires in ${tokenDaysLeft} days: reconnect before then.`);
@@ -168,7 +307,9 @@ export async function listAccountsView(
       brand_id: brand.id,
       accounts: rows.map((r) => accountHealth(r, deps.now())),
       ...(rows.length === 0
-        ? { hint: 'No accounts yet. Call get_connect_link for facebook, linkedin or google_drive.' }
+        ? {
+            hint: `No accounts yet. Call get_connect_link for one of: ${CONNECT_PLATFORMS.join(', ')}.`,
+          }
         : {}),
     };
   });
@@ -176,6 +317,8 @@ export async function listAccountsView(
 
 export function platformConfigured(deps: Deps, p: ConnectPlatform): boolean {
   const c = deps.cfg;
+  const provider = providersFor(deps).get(p);
+  if (provider) return provider.configured();
   if (p === 'facebook') return Boolean(c.META_APP_ID && c.META_APP_SECRET);
   if (p === 'linkedin') return Boolean(c.LINKEDIN_CLIENT_ID && c.LINKEDIN_CLIENT_SECRET);
   return Boolean(c.GOOGLE_CLIENT_ID && c.GOOGLE_CLIENT_SECRET);
@@ -226,11 +369,12 @@ export async function createConnectLink(
       expires_at: expires.toISOString(),
       ...(access.access_notice ? { access_notice: access.access_notice } : {}),
       instructions:
-        p === 'facebook'
+        providersFor(deps).get(p)?.instructions ??
+        (p === 'facebook'
           ? 'Send this link to the Page admin. They log in to Facebook, choose the Page (and its linked Instagram account), and confirm. One-time use, valid 24 h.'
           : p === 'linkedin'
             ? 'Send this link to the LinkedIn member. They sign in and allow posting. One-time use, valid 24 h.'
-            : 'Open this link with the Google account that owns the Drive folder and allow read-only access. One-time use, valid 24 h.',
+            : 'Open this link with the Google account that owns the Drive folder and allow read-only access. One-time use, valid 24 h.'),
     };
   });
 }
