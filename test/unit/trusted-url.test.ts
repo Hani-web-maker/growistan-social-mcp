@@ -95,7 +95,7 @@ describe('adapters never follow an untrusted upload or paging URL', () => {
       ),
     );
     expect(e.code).toBe('untrusted_url');
-    expect(hosts(calls).every((h) => h.endsWith('tiktokapis.com'))).toBe(true);
+    expect(hosts(calls).every((h) => h === 'open.tiktokapis.com')).toBe(true);
   });
 
   it('TikTok refuses an untrusted upload_url saved in the checkpoint', async () => {

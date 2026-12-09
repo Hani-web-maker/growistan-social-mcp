@@ -14,11 +14,13 @@ export const TRUSTED_HOSTS = {
   tiktok: ['tiktokapis.com'],
   youtube: ['googleapis.com'],
   // Pinterest returns a pre-signed S3 form for video uploads (developers.pinterest.com, media).
-  pinterest: [/^pinterest-media-upload\.s3(?:[.-][a-z0-9-]+)*\.amazonaws\.com$/],
+  // Each label after "s3" is "." or "-" then letters/digits, so the pattern cannot backtrack.
+  pinterest: [/^pinterest-media-upload\.s3(?:[.-][a-z0-9]+)*\.amazonaws\.com$/],
   meta: ['graph.facebook.com'],
 } as const satisfies Record<string, readonly HostRule[]>;
 
 function allowed(host: string, rules: readonly HostRule[]): boolean {
+  if (host.length > 253) return false; // longer than any DNS name
   return rules.some((r) =>
     typeof r === 'string' ? host === r || host.endsWith(`.${r}`) : r.test(host),
   );
