@@ -146,8 +146,10 @@ export function requireLiveApi(cfg: Config, platform: string): PlatformAccess {
     throw new ToolError(
       'platform_disabled',
       `${platform} is switched off on this server.`,
-      `Remove ${platform}, or ask an admin to enable it.`,
-      { platform },
+      a.go_live
+        ? `Remove ${platform}, or ask an admin to set ${a.go_live} in the server .env (${a.issue_url}).`
+        : `Remove ${platform}, or ask an admin to enable it.`,
+      { platform, ...(a.issue_url ? { issue: a.issue_url } : {}) },
     );
   }
   return a;
