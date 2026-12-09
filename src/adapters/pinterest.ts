@@ -4,6 +4,7 @@ import {
   call,
   elapsedSince,
   httpKind,
+  idOf,
   readJson,
   sameText,
   type AdapterCapabilities,
@@ -168,7 +169,7 @@ export class PinterestAdapter implements PlatformAdapter {
       );
       if (!up.ok) throw this.fail(up.status, await readJson(up), 'Pinterest video upload');
       await req.saveCheckpoint({
-        media_id: String(reg.media_id),
+        media_id: idOf(reg.media_id, 'Pinterest video register'),
         media_uploaded_at: new Date().toISOString(),
       });
     }
@@ -241,8 +242,9 @@ export class PinterestAdapter implements PlatformAdapter {
       { method: 'POST', body: JSON.stringify(body) },
       'Pinterest pin',
     );
-    await req.saveCheckpoint({ pin_id: String(pin.id) });
-    return this.result(String(pin.id));
+    const pinId = idOf(pin.id, 'Pinterest pin');
+    await req.saveCheckpoint({ pin_id: pinId });
+    return this.result(pinId);
   }
 
   private result(id: string): PublishResult {

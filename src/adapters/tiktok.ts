@@ -1,6 +1,7 @@
 import {
   AdapterError,
   call,
+  idOf,
   readJson,
   type AdapterCapabilities,
   type FetchFn,
@@ -30,7 +31,6 @@ import {
 const API = 'https://open.tiktokapis.com/v2';
 /** 5 MB ≤ chunk ≤ 64 MB; files under 5 MB go whole; the last chunk absorbs the remainder. */
 export const TT_CHUNK = 10 * 1024 * 1024;
-const MIN_CHUNK = 5 * 1024 * 1024;
 /** upload_url "is valid for one hour after issuance". */
 const UPLOAD_URL_MS = 55 * 60_000;
 export const TT_RECHECK_MS = 30_000;
@@ -43,10 +43,14 @@ export const TT_PRIVACY: Record<string, string> = {
   private: 'SELF_ONLY',
 };
 
-/** Chunk plan for a file (media transfer guide). */
+/**
+ * Chunk plan for a file (media transfer guide): files smaller than one chunk (this covers the
+ * "under 5 MB must go whole" rule, and stays far below the 64 MB single-chunk maximum) go
+ * whole; otherwise floor(size / chunk) chunks, the last one taking the remainder (< 2 chunks).
+ */
 export function chunkPlan(size: number): { chunkSize: number; count: number } {
-  if (size < MIN_CHUNK) return { chunkSize: size, count: 1 };
-  return { chunkSize: TT_CHUNK, count: Math.max(1, Math.floor(size / TT_CHUNK)) };
+  if (size <= TT_CHUNK) return { chunkSize: size, count: 1 };
+  return { chunkSize: TT_CHUNK, count: Math.floor(size / TT_CHUNK) };
 }
 
 interface TikTokBody {
@@ -220,7 +224,7 @@ export class TikTokAdapter implements PlatformAdapter {
         'TikTok post start',
       );
       await req.saveCheckpoint({
-        publish_id: String(data.publish_id),
+        publish_id: idOf(data.publish_id, 'TikTok post start'),
         upload_url: String(data.upload_url),
         upload_url_at: new Date().toISOString(),
         chunks_done: 0,

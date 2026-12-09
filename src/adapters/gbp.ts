@@ -2,6 +2,7 @@ import {
   AdapterError,
   call,
   httpKind,
+  idOf,
   readJson,
   sameText,
   type AdapterCapabilities,
@@ -136,7 +137,7 @@ export class GbpAdapter implements PlatformAdapter {
       );
     }
     const cp = {
-      post_name: String(json.name),
+      post_name: idOf(json.name, 'Business Profile post'),
       search_url: json.searchUrl ?? null,
       state: json.state ?? null,
     };

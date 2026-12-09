@@ -3,6 +3,7 @@ import {
   AdapterError,
   call,
   elapsedSince,
+  idOf,
   readJson,
   sameText,
   type AdapterCapabilities,
@@ -116,17 +117,15 @@ export class ThreadsAdapter implements PlatformAdapter {
             ? { media_type: 'VIDEO', video_url: m.url, is_carousel_item: 'true' }
             : { media_type: 'IMAGE', image_url: m.url, is_carousel_item: 'true' },
         );
-        children.push(String(c.id));
+        children.push(idOf(c.id, 'Threads carousel item'));
         await req.saveCheckpoint({ child_ids: children });
       }
       form = { media_type: 'CAROUSEL', children: children.join(','), text };
     }
     const c = await this.api(`/${user}/threads`, token, 'Threads container', 'POST', form);
-    await req.saveCheckpoint({
-      container_id: String(c.id),
-      container_at: new Date().toISOString(),
-    });
-    return String(c.id);
+    const id = idOf(c.id, 'Threads container');
+    await req.saveCheckpoint({ container_id: id, container_at: new Date().toISOString() });
+    return id;
   }
 
   async publish(req: PublishRequest): Promise<PublishResult> {
@@ -170,8 +169,9 @@ export class ThreadsAdapter implements PlatformAdapter {
       'POST',
       { creation_id: id },
     );
-    await req.saveCheckpoint({ post_id: String(p.id) });
-    return this.finish(req, String(p.id));
+    const postId = idOf(p.id, 'Threads publish');
+    await req.saveCheckpoint({ post_id: postId });
+    return this.finish(req, postId);
   }
 
   private async finish(req: PublishRequest, id: string): Promise<PublishResult> {
@@ -190,7 +190,7 @@ export class ThreadsAdapter implements PlatformAdapter {
     return { remoteId: id, ...(url ? { url } : {}) };
   }
 
-  /** Container status PUBLISHED, or the account's recent posts, settle a crash exactly. */
+  /** The account's recent posts settle a crash mid-publish exactly. */
   async reconcile(req: PublishRequest): Promise<ReconcileResult> {
     if (typeof req.checkpoint.post_id === 'string')
       return { state: 'published', result: await this.finish(req, req.checkpoint.post_id) };

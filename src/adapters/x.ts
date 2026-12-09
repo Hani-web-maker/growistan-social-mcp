@@ -3,6 +3,7 @@ import {
   call,
   elapsedSince,
   httpKind,
+  idOf,
   readJson,
   sameText,
   type AdapterCapabilities,
@@ -116,8 +117,9 @@ export class XAdapter implements PlatformAdapter {
         },
         'X media initialize',
       );
-      st.id = String(
+      st.id = idOf(
         (init.data as { id?: string } | undefined)?.id ?? init.media_id_string ?? init.id,
+        'X media initialize',
       );
       st.sent = 0;
       await req.saveCheckpoint({ [key]: { ...st } });
@@ -203,7 +205,7 @@ export class XAdapter implements PlatformAdapter {
       },
       'X post',
     );
-    const id = String((body.data as { id?: string } | undefined)?.id);
+    const id = idOf((body.data as { id?: string } | undefined)?.id, 'X post');
     await req.saveCheckpoint({ tweet_id: id });
     return this.result(id);
   }

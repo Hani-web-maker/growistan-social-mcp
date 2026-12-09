@@ -182,6 +182,20 @@ export async function call(
   }
 }
 
+/**
+ * The id from a successful platform reply. A 2xx without one is treated as an unclear outcome:
+ * retryable, so the worker reconciles (publish_call_at is already saved) instead of storing
+ * "undefined" as the remote id.
+ */
+export function idOf(value: unknown, what: string): string {
+  if ((typeof value === 'string' && value) || typeof value === 'number') return String(value);
+  throw new AdapterError(
+    'retryable',
+    `${what}: the platform replied without an id.`,
+    'Will check whether the post exists before trying again.',
+  );
+}
+
 /** Milliseconds since an ISO timestamp saved in a checkpoint (Infinity if absent). */
 export function elapsedSince(iso: unknown, now = Date.now()): number {
   return typeof iso === 'string' ? now - new Date(iso).getTime() : Number.POSITIVE_INFINITY;
