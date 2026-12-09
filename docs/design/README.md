@@ -22,4 +22,5 @@ against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VE
 | [adapters.md](adapters.md)             | Facebook, Instagram, LinkedIn adapters; error classes                                                |
 | [platforms.md](platforms.md)           | LinkedIn Pages, Business Profile, YouTube, TikTok, Pinterest, Threads, X: connect, refresh, adapters |
 | [tool-design.md](tool-design.md)       | MCP tool surface and conventions                                                                     |
+| [team.md](team.md)                     | Team roles: owner, manager, viewer; sign-in; enforcement                                             |
 | [manager.md](manager.md)               | Calendar, analytics, approval email, comment and review inbox                                        |

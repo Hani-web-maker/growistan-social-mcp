@@ -1,3 +1,4 @@
+import { personAllowed } from '../auth/people.js';
 import type { Request, Response } from 'express';
 import type { Deps } from '../context.js';
 import { one } from '../db/repo.js';
@@ -87,7 +88,7 @@ export async function getSession(deps: Deps, req: Request): Promise<Session | nu
     [sha256Hex(id), deps.now()],
   );
   if (!row) return null;
-  if (!deps.cfg.ALLOWED_GOOGLE_EMAILS.map((e) => e.toLowerCase()).includes(row.email)) return null;
+  if (!(await personAllowed(deps, row.email))) return null;
   return { id, email: row.email };
 }
 

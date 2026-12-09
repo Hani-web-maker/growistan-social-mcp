@@ -1,3 +1,4 @@
+import { ROLE_RANK, roleOn, type Role } from '../auth/people.js';
 import express, { type Router } from 'express';
 import type { Deps } from '../context.js';
 import { tx } from '../db/pool.js';
@@ -56,6 +57,25 @@ async function inApprovalScope<T>(deps: Deps, token: string, fn: () => Promise<T
   );
 }
 
+/**
+ * Who may decide (issue #40): owners and managers of the brand (admins count as owners);
+ * a policy change needs an owner. Viewers and other brands' members are refused.
+ */
+async function approverProblem(
+  deps: Deps,
+  email: string,
+  a: { brand_id: string; kind: string },
+): Promise<string | null> {
+  const role = await withScope({ user: email.toLowerCase(), brandId: a.brand_id }, () =>
+    roleOn(deps, a.brand_id),
+  );
+  const need: Role = a.kind === 'policy' ? 'owner' : 'manager';
+  if (role && ROLE_RANK[role] >= ROLE_RANK[need]) return null;
+  return role
+    ? `${email} is a ${role} of this brand; deciding this needs the ${need} role. Ask a brand owner.`
+    : `${email} is not on this brand's team. Ask a brand owner to add you, or forward the link to them.`;
+}
+
 export function approveRoutes(deps: Deps): Router {
   const r = express.Router();
   // Room for edited captions (up to 70,000 characters per platform).
@@ -67,6 +87,9 @@ export function approveRoutes(deps: Deps): Router {
       if (!a) return page(res, 404, 'Not found', '<h1>Approval link not found</h1>');
       const session = await getSession(deps, req);
       if (!session) return loginRedirect(req, res);
+      const refused = await approverProblem(deps, session.email, a);
+      if (refused)
+        return page(res, 403, 'Not allowed', `<h1>Not allowed</h1><p>${esc(refused)}</p>`);
       const brand = (await one<BrandRow>(deps.db, 'SELECT * FROM brands WHERE id = $1', [
         a.brand_id,
       ]))!;
@@ -196,6 +219,9 @@ export function approveRoutes(deps: Deps): Router {
           '<h1>Request refused</h1><p>Open the approval link again.</p>',
         );
       }
+      const refused = await approverProblem(deps, session.email, a);
+      if (refused)
+        return page(res, 403, 'Not allowed', `<h1>Not allowed</h1><p>${esc(refused)}</p>`);
       const decision = req.body?.decision === 'approve' ? 'approved' : 'rejected';
       const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 500) : null;
       const actor: Actor = { id: session.email, type: 'human', email: session.email };

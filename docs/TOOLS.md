@@ -13,6 +13,19 @@ Times are shown as `YYYY-MM-DD HH:mm Zone (UTC±hh:mm)` next to ISO UTC.
 | `get_brand {brand}`                                                                            | Profile, brand kit (voice, do/don't words, default hashtags, CTA, colours), posting slots, policy. Read before writing captions. |
 | `upsert_brand {brand? , slug, name, timezone, profile?, brand_kit?, posting_slots?, dry_run?}` | Create (slug + timezone required) or update. New brands start `approve_first`.                                                   |
 
+## Team
+
+Roles per brand: `owner` (everything, including the team and policy approvals), `manager` (create,
+schedule, reply, approve posts and replies), `viewer` (read only). Agency admins
+(`ALLOWED_GOOGLE_EMAILS`) manage every brand. A tool the caller's role does not allow returns
+`forbidden` with the role needed.
+
+| Tool                                             | Purpose                                                                                                                                            |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_team {brand}`                              | Members with role, active flag and who added them.                                                                                                 |
+| `set_team_member {brand, email, role, dry_run?}` | Owners: add a person or change their role. They then sign in with that Google account and see only their brands. Errors: `last_owner`, `is_admin`. |
+| `remove_team_member {brand, email, reason}`      | Owners: remove a person; effective on their next request.                                                                                          |
+
 ## Accounts
 
 | `list_accounts {brand}`              | Connected accounts with status and warnings (expiry, needs_reconnect). Never returns tokens.                                                                                                                                                                                                                                                                                            |

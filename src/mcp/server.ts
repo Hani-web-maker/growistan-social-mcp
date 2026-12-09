@@ -5,6 +5,14 @@ import type { Caller, Deps } from '../context.js';
 import { scrubSecrets } from '../lib/secrets.js';
 import { registerPromptsAndResources } from './prompts.js';
 import {
+  ListTeamInput,
+  listTeam,
+  RemoveMemberInput,
+  removeMember,
+  SetMemberInput,
+  setMember,
+} from '../services/team.js';
+import {
   audit,
   getGlobalKill,
   IdempotencyConflict,
@@ -131,9 +139,17 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     name: string,
     description: string,
     schema: S,
-    hints: { readOnly?: boolean; destructive?: boolean; idempotent?: boolean },
+    hints: {
+      readOnly?: boolean;
+      destructive?: boolean;
+      idempotent?: boolean;
+      /** Role needed on the brand; default viewer for read-only tools, manager otherwise. */
+      role?: 'viewer' | 'manager' | 'owner';
+    },
     handler: Handler<S>,
   ): void {
+    const need = hints.role ?? (hints.readOnly ? 'viewer' : 'manager');
+    const scoped: Caller = { ...caller, need };
     server.registerTool(
       name,
       {
@@ -170,11 +186,11 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
                 `${name}:${caller.actor.id}`,
                 key,
                 sha256Hex(stableStringify(a)),
-                () => handler(args, caller),
+                () => handler(args, scoped),
               );
               return ok(replayed ? { ...(result as object), idempotent_replay: true } : result);
             }
-            return ok(await handler(args, caller));
+            return ok(await handler(args, scoped));
           } catch (err) {
             if (err instanceof ToolError) return fail(err);
             if (err instanceof IdempotencyConflict)
@@ -205,7 +221,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'List the brands (clients) you can manage, with time zone, autonomy and pause state. Start here.',
     z.object({}),
     { readOnly: true },
-    () => listBrandsView(deps, caller),
+    (_a, caller) => listBrandsView(deps, caller),
   );
 
   tool(
@@ -213,7 +229,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "Full brand details: profile (industry, location, services, website, phone), brand kit (colours, fonts, voice, do/don't words, default hashtags, CTA), posting slots and policy. Read this before writing captions.",
     z.object({ brand: brandArg }),
     { readOnly: true },
-    async (a) => brandView(await requireBrand(deps, caller, a.brand), true),
+    async (a, caller) => brandView(await requireBrand(deps, caller, a.brand), true),
   );
 
   tool(
@@ -221,7 +237,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Create a brand (omit `brand`; needs slug, name, timezone) or update one (pass `brand`). Merges profile and brand_kit fields. New brands start with a safe policy (approve_first); loosening it needs human approval via set_policy.',
     UpsertBrandInput,
     {},
-    (a) => upsertBrand(deps, caller, a),
+    (a, caller) => upsertBrand(deps, caller, a),
   );
 
   tool(
@@ -229,7 +245,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Connected social accounts for a brand with health: token validity, days to expiry, last post, last error. Use account_id values as create_post targets when a brand has several accounts on one platform.',
     z.object({ brand: brandArg }),
     { readOnly: true },
-    (a) => listAccountsView(deps, caller, a.brand),
+    (a, caller) => listAccountsView(deps, caller, a.brand),
   );
 
   tool(
@@ -240,7 +256,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       platform: z.enum(['instagram', ...CONNECT_PLATFORMS]),
     }),
     {},
-    (a) => createConnectLink(deps, caller, a.brand, a.platform),
+    (a, caller) => createConnectLink(deps, caller, a.brand, a.platform),
   );
 
   // ---------------- media ----------------
@@ -256,7 +272,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       idempotency_key: idem,
     }),
     { idempotent: true },
-    (a) => importMedia(deps, caller, a),
+    (a, caller) => importMedia(deps, caller, a),
   );
 
   tool(
@@ -272,7 +288,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       limit: z.number().int().min(1).max(50).optional(),
     }),
     { readOnly: true },
-    (a) => listMedia(deps, caller, a),
+    (a, caller) => listMedia(deps, caller, a),
   );
 
   tool(
@@ -290,7 +306,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
         ),
     }),
     { idempotent: true },
-    (a) => prepareMedia(deps, caller, a),
+    (a, caller) => prepareMedia(deps, caller, a),
   );
 
   tool(
@@ -325,7 +341,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Add a brand asset that is not post media. kind "music": background music for make_video; a licence is required (licence.note says where it comes from and why the brand may use it; add expires_on if it expires) and make_video refuses music without one. kind "logo": the brand logo (PNG with transparency is best), used as the video watermark and on title cards. source: {type:"url"|"base64"|"drive_file", ...} as in import_media.',
     UploadBrandAssetInput.extend({ brand: brandArg, idempotency_key: idem }),
     { idempotent: true },
-    (a) => uploadBrandAsset(deps, caller, a),
+    (a, caller) => uploadBrandAsset(deps, caller, a),
   );
 
   tool(
@@ -337,7 +353,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       include_retired: z.boolean().optional(),
     }),
     { readOnly: true },
-    (a) => listBrandAssets(deps, caller, a),
+    (a, caller) => listBrandAssets(deps, caller, a),
   );
 
   tool(
@@ -345,7 +361,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Stop using a brand asset (for example music whose licence ended). Videos already made keep their sound; new ones cannot use it.',
     z.object({ brand: brandArg, asset_id: z.string().uuid() }),
     { idempotent: true },
-    (a) => retireBrandAsset(deps, caller, a),
+    (a, caller) => retireBrandAsset(deps, caller, a),
   );
 
   tool(
@@ -353,7 +369,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Make a branded video from library photos and clips: Ken Burns moves on photos, transitions, burnt-in captions (any script, Urdu included), a title card and a closing card in brand colours, the logo as watermark, and licensed music that dips while clips have sound. preset 15s/30s/60s is the exact length; aspect 9:16 (Reels, TikTok, Shorts), 4:5, 1:1 or 16:9. Renders in the background: returns a job; get_studio_job shows when the video is in the library (as a media_id for create_post). The same request returns the same job and the same file. dry_run:true shows the timeline without rendering; draft:true renders a fast half-size preview.',
     MakeVideoInput.extend({ brand: brandArg, idempotency_key: idem }),
     {},
-    (a) => makeVideo(deps, caller, a),
+    (a, caller) => makeVideo(deps, caller, a),
   );
 
   tool(
@@ -367,7 +383,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       )}. A carousel returns one image per slide, in order. Returns media_id(s) for create_post.`,
     RenderGraphicInput.extend({ brand: brandArg, idempotency_key: idem }),
     { idempotent: true },
-    (a) => renderGraphic(deps, caller, a),
+    (a, caller) => renderGraphic(deps, caller, a),
   );
 
   tool(
@@ -375,7 +391,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Import a whole Drive folder (and its subfolders) into the library in the background, up to max_files (default 500). Files already imported are skipped without downloading, identical files are stored once, and each file is tagged by its folder names, file-name words, kind (photo/video) and shape (portrait/landscape/square). Returns a job; get_studio_job shows progress and totals. For one or a few files use import_media.',
     ImportDriveFolderInput.extend({ brand: brandArg, idempotency_key: idem }),
     {},
-    (a) => importDriveFolder(deps, caller, a),
+    (a, caller) => importDriveFolder(deps, caller, a),
   );
 
   tool(
@@ -383,7 +399,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Status of a make_video or import_drive_folder job: queued, working (with progress), ready (with the video media or the import totals) or failed (with the reason and fix).',
     z.object({ brand: brandArg, job_id: z.string().uuid() }),
     { readOnly: true },
-    (a) => getStudioJob(deps, caller, a),
+    (a, caller) => getStudioJob(deps, caller, a),
   );
 
   // ---------------- posting ----------------
@@ -395,7 +411,8 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     `Check a post against each platform's rules and the brand policy without saving anything. Returns errors with exact fixes, auto-fixable media issues, and the outcome (publish / pending_approval / draft / blocked). ${postDescription}`,
     CreatePostInput.omit({ idempotency_key: true, dry_run: true }),
     { readOnly: true },
-    (a) => validatePost(deps, caller, { ...a, idempotency_key: undefined, dry_run: undefined }),
+    (a, caller) =>
+      validatePost(deps, caller, { ...a, idempotency_key: undefined, dry_run: undefined }),
   );
 
   tool(
@@ -403,7 +420,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     `Create, schedule or publish a post to one or more platforms. Always pass an idempotency_key. Outcome depends on the brand policy: full_auto → scheduled; approve_first/regulated → pending_approval with approval_url for a human; drafts_only → draft. ${postDescription}`,
     CreatePostInput,
     { idempotent: true },
-    (a) => createPost(deps, caller, a),
+    (a, caller) => createPost(deps, caller, a),
   );
 
   tool(
@@ -411,7 +428,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Change a post that has not started publishing: caption, per_platform, media_ids, targets or when. Re-runs validation and policy; may require approval again.',
     UpdatePostInput,
     {},
-    (a) => updatePost(deps, caller, a),
+    (a, caller) => updatePost(deps, caller, a),
   );
 
   tool(
@@ -423,7 +440,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       idempotency_key: idem,
     }),
     { destructive: true, idempotent: true },
-    (a) => cancelPost(deps, caller, a.post_id, a.reason),
+    (a, caller) => cancelPost(deps, caller, a.post_id, a.reason),
   );
 
   tool(
@@ -442,7 +459,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       dry_run: z.boolean().optional(),
     }),
     { destructive: true, idempotent: true },
-    (a) => deletePublishedPost(deps, caller, a),
+    (a, caller) => deletePublishedPost(deps, caller, a),
   );
 
   tool(
@@ -450,7 +467,33 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Performance of a published post per platform: readings taken 1 hour, 24 hours and 7 days after it went live (views, reach, reactions, comments, shares, saves, clicks where the platform reports them, plus the raw platform metrics). live:true also reads the current numbers now. Platforms without an analytics API say not_supported_by_platform with a doc link.',
     z.object({ post_id: z.string().uuid(), live: z.boolean().optional() }),
     { readOnly: true },
-    (a) => getPostMetrics(deps, caller, a),
+    (a, caller) => getPostMetrics(deps, caller, a),
+  );
+
+  // ---------------- team ----------------
+
+  tool(
+    'list_team',
+    'People with access to a brand and their role: owner (everything, including the team and approvals), manager (create, schedule, reply, approve), viewer (read only). Agency admins are not listed; they manage every brand.',
+    ListTeamInput,
+    { readOnly: true },
+    (a, caller) => listTeam(deps, caller, a),
+  );
+
+  tool(
+    'set_team_member',
+    "Add a person to a brand's team, or change their role. Owners only. They sign in with that Google account (approval pages, and Claude through the Growistan connector) and see only their brands. A brand always keeps at least one owner.",
+    SetMemberInput,
+    { idempotent: true, role: 'owner' },
+    (a, caller) => setMember(deps, caller, a),
+  );
+
+  tool(
+    'remove_team_member',
+    "Remove a person from a brand's team. Owners only. Takes effect on their next request. The last owner cannot be removed.",
+    RemoveMemberInput,
+    { destructive: true, idempotent: true, role: 'owner' },
+    (a, caller) => removeMember(deps, caller, a),
   );
 
   // ---------------- engagement ----------------
@@ -460,7 +503,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "Unified inbox of comments on the brand's published posts across platforms, newest first. Default status needs_reply: questions, complaints, legal and sensitive comments nobody answered yet. Each item has a classification (question, negative, legal, sensitive, positive, neutral, spam) and the post it is on. refresh:true reads the platforms now (otherwise up to 15 minutes old). Platforms without comment access are listed under not_covered.",
     ListInboxInput,
     { readOnly: true },
-    (a) => listComments(deps, caller, a),
+    (a, caller) => listComments(deps, caller, a),
   );
 
   tool(
@@ -468,7 +511,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Answer a comment from list_comments. The server decides by the brand policy: a reply goes out at once only for full_auto brands whose can_reply_comments allows it; negative, legal and sensitive comments are ALWAYS drafted for a human, as is everything for approve_first and drafts_only brands. A drafted reply returns status awaiting_approval and an approval_url for a human (also emailed); it is sent after approval.',
     ReplyInput,
     {},
-    (a) => replyToComment(deps, caller, a),
+    (a, caller) => replyToComment(deps, caller, a),
   );
 
   tool(
@@ -476,7 +519,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Hide (or with hidden:false, show again) a comment, e.g. spam or abuse. Reversible; the person who wrote it is not told. Facebook, Instagram, Threads and YouTube only. Not allowed for drafts_only brands. The reason is kept in the audit log.',
     HideInput,
     { idempotent: true },
-    (a) => hideComment(deps, caller, a),
+    (a, caller) => hideComment(deps, caller, a),
   );
 
   tool(
@@ -484,7 +527,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Google Business Profile reviews (and any other platform with reviews), newest first, with star rating, classification and whether they were answered. Default status needs_reply: every review without an answer. refresh:true reads them now.',
     ListInboxInput,
     { readOnly: true },
-    (a) => listReviews(deps, caller, a),
+    (a, caller) => listReviews(deps, caller, a),
   );
 
   tool(
@@ -492,7 +535,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "Answer a review from list_reviews, under the brand's can_reply_reviews policy: reviews of 1–2 stars, negative, legal or sensitive ones are ALWAYS drafted for a human approval link; positive ones may go out directly when the policy allows. Replies are public under the business name.",
     ReplyInput,
     {},
-    (a) => replyToReview(deps, caller, a),
+    (a, caller) => replyToReview(deps, caller, a),
   );
 
   // ---------------- analytics and calendar ----------------
@@ -502,7 +545,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "A brand's best published posts over the last `days` (default 30), ranked by engagement (reactions + comments + shares + saves + clicks), engagement_rate (per person reached), reach, views or comments. Uses the latest stored reading (7-day when available). Optional platform filter.",
     TopPostsInput,
     { readOnly: true },
-    (a) => topPosts(deps, caller, a),
+    (a, caller) => topPosts(deps, caller, a),
   );
 
   tool(
@@ -510,7 +553,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "Best brand-local hours to post, per platform, from this brand's own published posts and their metrics over the last `days` (default 90). Each platform has a confidence level (high/medium/low from sample size); with too little history it says confidence 'none' and returns the brand's posting slots (or general defaults) as the fallback, with the reason.",
     BestTimesInput,
     { readOnly: true },
-    (a) => bestTimesFor(deps, caller, a),
+    (a, caller) => bestTimesFor(deps, caller, a),
   );
 
   tool(
@@ -518,7 +561,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Numbers for a weekly client report (Monday–Sunday, brand-local; default the last full week): totals and per-platform figures with week-over-week change, top 3 posts, posts that did not publish, and the content mix. Pair with the weekly_client_report prompt.',
     WeeklyReportInput,
     { readOnly: true },
-    (a) => weeklyReportData(deps, caller, a),
+    (a, caller) => weeklyReportData(deps, caller, a),
   );
 
   tool(
@@ -526,7 +569,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "Free posting times for upcoming posts: each slot respects the brand's daily caps and minimum spacing on every platform given (counting posts already planned), prefers hours that performed best in the brand's history, spreads across days, and comes with a suggested content category to keep the mix balanced. Pass a slot's `when` straight to create_post.",
     SuggestSlotsInput,
     { readOnly: true },
-    (a) => suggestSlotsFor(deps, caller, a),
+    (a, caller) => suggestSlotsFor(deps, caller, a),
   );
 
   tool(
@@ -534,7 +577,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     "Balance of content categories (educational, project_showcase, offer…) over the last `days` (default 30) plus posts scheduled in the next 14 days, per category and per platform, compared with the brand's target mix (profile.content_mix) when set; says what to post next. Posts are categorised with create_post's `category`.",
     ContentMixInput,
     { readOnly: true },
-    (a) => contentMixReport(deps, caller, a),
+    (a, caller) => contentMixReport(deps, caller, a),
   );
 
   tool(
@@ -546,7 +589,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       idempotency_key: idem,
     }),
     {},
-    (a) => retryTarget(deps, caller, a.target_id, a.confirm_not_published),
+    (a, caller) => retryTarget(deps, caller, a.target_id, a.confirm_not_published),
   );
 
   tool(
@@ -554,7 +597,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Content calendar for a brand: posts in a time range (default: last 7 days to next 30), with status per platform. Paginate with cursor.',
     ListPostsInput,
     { readOnly: true },
-    (a) => listPosts(deps, caller, a),
+    (a, caller) => listPosts(deps, caller, a),
   );
 
   tool(
@@ -562,7 +605,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'One post: status per platform, live URLs, errors with fixes, approval_url if waiting.',
     z.object({ post_id: z.string().uuid() }),
     { readOnly: true },
-    (a) => getPost(deps, caller, a.post_id),
+    (a, caller) => getPost(deps, caller, a.post_id),
   );
 
   // ---------------- control ----------------
@@ -572,7 +615,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'The brand policy the server enforces: autonomy, caps, spacing, duplicate window, banned words, disclaimers, regulated, can_delete, review replies.',
     z.object({ brand: brandArg }),
     { readOnly: true },
-    async (a) => {
+    async (a, caller) => {
       const b = await requireBrand(deps, caller, a.brand);
       return { brand_id: b.id, policy: policyOf(b) };
     },
@@ -588,7 +631,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       idempotency_key: idem,
     }),
     {},
-    (a) => setPolicy(deps, caller, a.brand, a.policy, a.dry_run),
+    (a, caller) => setPolicy(deps, caller, a.brand, a.policy, a.dry_run),
   );
 
   tool(
@@ -596,7 +639,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Stop all publishing for a brand immediately (scheduled posts wait). Use when something looks wrong.',
     z.object({ brand: brandArg, reason: z.string().max(500) }),
     { idempotent: true },
-    (a) => setPaused(deps, caller, a.brand, true, a.reason),
+    (a, caller) => setPaused(deps, caller, a.brand, true, a.reason),
   );
 
   tool(
@@ -604,7 +647,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Resume publishing for a brand you paused. A brand paused by a human can only be resumed by a human.',
     z.object({ brand: brandArg }),
     { idempotent: true },
-    (a) => setPaused(deps, caller, a.brand, false),
+    (a, caller) => setPaused(deps, caller, a.brand, false),
   );
 
   tool(
@@ -612,7 +655,13 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Emergency stop for ALL brands: nothing publishes until a Growistan admin turns it off on the server. You can turn it on but never off.',
     z.object({ reason: z.string().min(5).max(500) }),
     { destructive: true, idempotent: true },
-    async (a) => {
+    async (a, caller) => {
+      if (caller.brandAccess !== 'all')
+        throw new ToolError(
+          'forbidden',
+          'Only Growistan admins can stop publishing for every brand.',
+          'Use pause_brand to stop one brand, or ask an admin.',
+        );
       await setGlobalKill(
         deps.db,
         true,
@@ -644,7 +693,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       limit: z.number().int().min(1).max(100).default(30),
     }),
     { readOnly: true },
-    async (a) => {
+    async (a, caller) => {
       const brand = a.brand ? await requireBrand(deps, caller, a.brand) : null;
       if (!brand && caller.brandAccess !== 'all')
         throw new ToolError('brand_required', 'Pass a brand.', 'Call list_brands.');

@@ -1,3 +1,5 @@
+import { requireRole } from '../auth/people.js';
+import type { DbClient } from '../db/pool.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import { asActor } from '../db/scope.js';
@@ -808,6 +810,7 @@ export async function updatePost(
 ): Promise<Record<string, unknown>> {
   return asActor(caller.actor, async () => {
     return tx(deps.db, async (c) => {
+      await needRoleOn(deps, caller, c, 'posts', input.post_id);
       const { post, targets } = await loadPost(deps, c, caller.brandAccess, input.post_id, true);
       const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [
         post.brand_id,
@@ -938,6 +941,7 @@ export async function cancelPost(
 ): Promise<Record<string, unknown>> {
   return asActor(caller.actor, async () => {
     return tx(deps.db, async (c) => {
+      await needRoleOn(deps, caller, c, 'posts', postId);
       const { post, targets } = await loadPost(deps, c, caller.brandAccess, postId, true);
       const cancelled = targets.filter((t) => CANCELLABLE.includes(t.status));
       const kept = targets.filter((t) => !CANCELLABLE.includes(t.status));
@@ -995,6 +999,7 @@ export async function retryTarget(
           `Target ${targetId} was not found.`,
           'Use target_id from get_post.',
         );
+      await needRoleOn(deps, caller, c, 'post_targets', targetId);
       const t = await one<TargetRow>(c, 'SELECT * FROM post_targets WHERE id = $1 FOR UPDATE', [
         targetId,
       ]);
@@ -1095,6 +1100,27 @@ export const ListPostsInput = z.object({
   cursor: z.string().optional(),
   limit: z.number().int().min(1).max(50).default(20),
 });
+
+/**
+ * Tools that name a post or target instead of a brand check the caller's role here (issue
+ * #40), before any FOR UPDATE read: a viewer cannot lock rows, so it would otherwise get a
+ * misleading "not found".
+ */
+async function needRoleOn(
+  deps: Deps,
+  caller: Caller,
+  c: DbClient,
+  table: 'posts' | 'post_targets',
+  id: string,
+): Promise<void> {
+  if (!caller.need || caller.need === 'viewer' || !UUID_RE.test(id)) return;
+  const row = await one<{ brand_id: string }>(c, `SELECT brand_id FROM ${table} WHERE id = $1`, [
+    id,
+  ]);
+  if (row) await requireRole(deps, row.brand_id, caller.need);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function listPosts(
   deps: Deps,

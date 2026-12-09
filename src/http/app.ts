@@ -1,3 +1,4 @@
+import { callerFor } from '../auth/people.js';
 import { randomUUID } from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import {
@@ -212,15 +213,12 @@ export function createApp(
     rateLimit,
     express.json({ limit: '20mb' }),
     async (req: Request, res: Response) => {
-      const caller: Caller = {
-        actor: {
-          id: req.auth!.clientId,
-          type: 'claude',
-          email: String(req.auth!.extra?.email ?? ''),
-          requestId: String(res.locals.requestId),
-        },
-        brandAccess: 'all',
-      };
+      const caller: Caller = await callerFor(deps, {
+        id: req.auth!.clientId,
+        type: 'claude',
+        email: String(req.auth!.extra?.email ?? ''),
+        requestId: String(res.locals.requestId),
+      });
       const server = buildMcpServer(deps, caller);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
