@@ -351,7 +351,7 @@ describe('resilience', () => {
       .filter(Boolean);
     expect(kids.length).toBeGreaterThan(0);
     for (const pid of kids) process.kill(Number(pid), 'SIGKILL');
-    await new Promise((r) => setTimeout(r, 500));
+    // No grace period: the render may still reach the dead browser, and must retry on a new one.
     const [d] = await renderPages(html('stat', '1:1'), '1:1', OPTS);
     expect(d!.png.length).toBeGreaterThan(1000);
   }, 60_000);
