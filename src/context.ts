@@ -31,6 +31,8 @@ export interface Deps {
 /** Who is calling, and which brands they may touch. */
 export interface Caller {
   actor: Actor;
-  /** Phase 1: every allow-listed approver sees every brand. Phase 4 narrows this per user. */
+  /** Admins: 'all'. Team members: the brands they belong to (RLS enforces it as well). */
   brandAccess: 'all' | string[];
+  /** Role the current tool needs on the brand it acts on (set per tool call). */
+  need?: 'viewer' | 'manager' | 'owner';
 }

@@ -14,7 +14,12 @@ import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ToolError } from '../../src/lib/errors.js';
 import { paletteFor } from '../../src/studio/color.js';
-import { blockedRequests, closeGraphics, renderPages } from '../../src/studio/graphics.js';
+import {
+  blockedRequests,
+  closeGraphics,
+  renderPages,
+  renderPdf,
+} from '../../src/studio/graphics.js';
 import {
   esc,
   pages,
@@ -303,6 +308,28 @@ describe('failures', () => {
     await closeGraphics();
   });
 
+  it('stops a render that runs past its time limit and frees the slot', async () => {
+    const e = await renderPages([html('faq')[0]!], '4:5', { ...OPTS, timeoutMs: 1 }).catch(
+      (x: unknown) => x,
+    );
+    expect((e as ToolError).code).toBe('graphics_failed');
+    expect((e as ToolError).message).toMatch(/Timeout/i);
+    const [ok] = await renderPages(html('stat', '1:1'), '1:1', { ...OPTS, concurrency: 1 });
+    expect(ok!.png.length).toBeGreaterThan(1000);
+  }, 60_000);
+
+  it('stops a PDF that prints past its time limit (page.pdf has no timeout of its own)', async () => {
+    const huge = `<!doctype html><table>${'<tr><td>row</td><td>value</td></tr>'.repeat(200_000)}</table>`;
+    const t0 = Date.now();
+    const e = await renderPdf(huge, { ...OPTS, timeoutMs: 2000, concurrency: 1 }).catch(
+      (x: unknown) => x,
+    );
+    expect((e as ToolError).code).toBe('report_render_failed');
+    expect(Date.now() - t0).toBeLessThan(15_000);
+    const pdf = await renderPdf('<!doctype html><p>ok</p>', { ...OPTS, concurrency: 1 });
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
+  }, 60_000);
+
   it('runs at most `concurrency` renders at once and serves the rest in turn', async () => {
     const results = await Promise.all(
       Array.from({ length: 4 }, () =>
@@ -324,7 +351,7 @@ describe('resilience', () => {
       .filter(Boolean);
     expect(kids.length).toBeGreaterThan(0);
     for (const pid of kids) process.kill(Number(pid), 'SIGKILL');
-    await new Promise((r) => setTimeout(r, 500));
+    // No grace period: the render may still reach the dead browser, and must retry on a new one.
     const [d] = await renderPages(html('stat', '1:1'), '1:1', OPTS);
     expect(d!.png.length).toBeGreaterThan(1000);
   }, 60_000);

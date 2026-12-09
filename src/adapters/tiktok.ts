@@ -1,3 +1,4 @@
+import { trustedUrl, TRUSTED_HOSTS } from './trusted-url.js';
 import {
   AdapterError,
   call,
@@ -153,7 +154,7 @@ export class TikTokAdapter implements PlatformAdapter {
   }
 
   private privacy(req: PublishRequest, options: string[]): string {
-    if (!req.content.privacy || !TT_PRIVACY[req.content.privacy]) {
+    if (!req.content.privacy || !Object.hasOwn(TT_PRIVACY, req.content.privacy)) {
       throw new AdapterError(
         'invalid',
         'TikTok needs the privacy level chosen for each post; it may not be defaulted.',
@@ -241,13 +242,14 @@ export class TikTokAdapter implements PlatformAdapter {
   private async upload(req: PublishRequest): Promise<void> {
     const item = req.media[0]!;
     const plan = chunkPlan(item.bytes);
+    const url = trustedUrl(req.checkpoint.upload_url, TRUSTED_HOSTS.tiktok, 'TikTok upload');
     for (let n = Number(req.checkpoint.chunks_done ?? 0); n < plan.count; n += 1) {
       const start = n * plan.chunkSize;
       const end = n === plan.count - 1 ? item.bytes : start + plan.chunkSize;
       const bytes = await item.readRange(start, end);
       const res = await call(
         this.fetchFn,
-        String(req.checkpoint.upload_url),
+        url,
         {
           method: 'PUT',
           headers: {

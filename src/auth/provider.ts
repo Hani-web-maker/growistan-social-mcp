@@ -18,6 +18,7 @@ import type {
   OAuthTokens,
 } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { mcpResourceUrl } from '../config.js';
+import { personAllowed } from './people.js';
 import type { Deps } from '../context.js';
 import { tx } from '../db/pool.js';
 import { audit, one } from '../db/repo.js';
@@ -85,10 +86,9 @@ export class PgOAuthProvider implements OAuthServerProvider {
     return mcpResourceUrl(this.deps.cfg);
   }
 
-  private emailAllowed(email: string): boolean {
-    return this.deps.cfg.ALLOWED_GOOGLE_EMAILS.map((e) => e.toLowerCase()).includes(
-      email.toLowerCase(),
-    );
+  /** Admins and active team members (issue #40); checked on every token use. */
+  private emailAllowed(email: string): Promise<boolean> {
+    return personAllowed(this.deps, email);
   }
 
   get clientsStore(): OAuthRegisteredClientsStore {
@@ -224,7 +224,7 @@ export class PgOAuthProvider implements OAuthServerProvider {
       if (!row) throw new InvalidGrantError('Invalid, expired or already used authorization code');
       if (redirectUri !== undefined && redirectUri !== row.redirect_uri)
         throw new InvalidGrantError('redirect_uri does not match');
-      if (!this.emailAllowed(row.user_email))
+      if (!(await this.emailAllowed(row.user_email)))
         throw new InvalidGrantError('This Google account is no longer allowed');
       const tokens = await this.issueTokens(
         c,
@@ -294,7 +294,7 @@ export class PgOAuthProvider implements OAuthServerProvider {
       if (!row || row.client_id !== client.client_id) return { error: 'Invalid refresh token' };
       if (row.revoked_at) return { error: 'Refresh token revoked' };
       if (row.expires_at.getTime() < now.getTime()) return { error: 'Refresh token expired' };
-      if (!this.emailAllowed(row.user_email))
+      if (!(await this.emailAllowed(row.user_email)))
         return { error: 'This Google account is no longer allowed' };
       if (row.rotated_at) {
         if (
@@ -346,7 +346,7 @@ export class PgOAuthProvider implements OAuthServerProvider {
     if (!row || row.revoked_at) throw new InvalidTokenError('Invalid or revoked access token');
     if (row.expires_at.getTime() < this.deps.now().getTime())
       throw new InvalidTokenError('Access token expired');
-    if (!this.emailAllowed(row.user_email))
+    if (!(await this.emailAllowed(row.user_email)))
       throw new InvalidTokenError('This Google account is no longer allowed');
     return {
       token,

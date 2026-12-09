@@ -397,7 +397,7 @@ describe('LinkedInAdapter', () => {
         () => {
           img += 1;
           return {
-            value: { uploadUrl: `https://up.example/${img}`, image: `urn:li:image:${img}` },
+            value: { uploadUrl: `https://www.linkedin.com/${img}`, image: `urn:li:image:${img}` },
           };
         },
       ],

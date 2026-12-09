@@ -133,3 +133,29 @@ negative, legal aur sensitive comments hamesha approval ke liye draft hote hain.
 / Nothing to set up: comments sync every 15 minutes. Claude sends a reply itself only when the
 brand is `full_auto` and `can_reply_comments` / `can_reply_reviews` allow it; negative, legal and
 sensitive comments are always drafted for approval ([TOOLS.md](TOOLS.md) §Engagement).
+
+## 11. Client team aur onboarding / Client team and onboarding
+
+Naye client ke liye Claude se kahein: "onboard_brand prompt chalao" (naam, time zone, platforms
+aur client ke Google emails). Wapas connect links aur checklist milti hai; links client ko bhej
+dein. Client ke log (owner, manager, viewer) apne Google account se Claude ko isi server se
+connect karte hain ([CONNECT-TO-CLAUDE.md](CONNECT-TO-CLAUDE.md)) aur sirf apne brands dekhte hain.
+/ For a new client ask Claude to "run the onboard_brand prompt" (name, time zone, platforms and
+the client's Google emails). It returns connect links and a checklist; send the links to the
+client. The client's people (owner, manager, viewer) connect Claude to this same server with
+their Google account ([CONNECT-TO-CLAUDE.md](CONNECT-TO-CLAUDE.md)) and see only their brands.
+
+## 12. Monitoring (optional)
+
+- **Daily ops email / Rozana ops email:** `ALERT_EMAIL_TO` aur `SMTP_URL` set hon to har subah
+  `OPS_EMAIL_HOUR` (default 8, `OPS_TIMEZONE` Asia/Karachi) par ek summary aati hai; `-1` se band.
+  / With `ALERT_EMAIL_TO` and `SMTP_URL` set, a summary arrives every morning at `OPS_EMAIL_HOUR`
+  (default 8, `OPS_TIMEZONE` Asia/Karachi); `-1` turns it off.
+- **Prometheus:** `docker compose exec app node dist/admin-cli.js gen-key` se ek random value
+  banayein, `.env` mein `METRICS_TOKEN=<value>` likhein, `./deploy/update.sh`. Scrape
+  `https://social.growistan.com/metrics` with `Authorization: Bearer <value>`.
+  / Generate a random value with `gen-key`, put it in `.env` as `METRICS_TOKEN`, and
+  `./deploy/update.sh`. Without it `/metrics` answers 404.
+- **Readiness / Tayyari:** `https://social.growistan.com/ready` 200 deta hai jab database,
+  storage, Redis aur migrations theek hon. / Returns 200 when the database, storage, Redis and
+  migrations are fine; point the uptime monitor at it.

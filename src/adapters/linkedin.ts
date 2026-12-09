@@ -1,3 +1,4 @@
+import { trustedUrl, TRUSTED_HOSTS } from './trusted-url.js';
 import {
   AdapterError,
   call,
@@ -133,7 +134,7 @@ export class LinkedInAdapter implements PlatformAdapter {
     const bytes = await media[index]!.load();
     const r2 = await call(
       this.fetchFn,
-      value.uploadUrl,
+      trustedUrl(value.uploadUrl, TRUSTED_HOSTS.linkedin, 'LinkedIn image upload'),
       {
         method: 'PUT',
         headers: { Authorization: `Bearer ${account.token}`, 'Content-Type': media[index]!.mime },
@@ -205,7 +206,7 @@ export class LinkedInAdapter implements PlatformAdapter {
         const p = parts[i]!;
         const res = await call(
           this.fetchFn,
-          p.uploadUrl,
+          trustedUrl(p.uploadUrl, TRUSTED_HOSTS.linkedin, 'LinkedIn video upload'),
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/octet-stream' },
@@ -235,7 +236,7 @@ export class LinkedInAdapter implements PlatformAdapter {
       ) {
         const res = await call(
           this.fetchFn,
-          thumb,
+          trustedUrl(thumb, TRUSTED_HOSTS.linkedin, 'LinkedIn video thumbnail'),
           {
             method: 'PUT',
             headers: { 'Content-Type': 'application/octet-stream' },

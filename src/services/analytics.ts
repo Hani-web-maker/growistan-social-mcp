@@ -244,6 +244,33 @@ export async function weeklyReportOf(
   }
   const end = start.plus({ weeks: 1 });
   const prevStart = start.minus({ weeks: 1 });
+  const { top: _top, ...report } = await periodReportOf(deps, brand, start, end, prevStart, 3);
+  return {
+    brand: brand.slug,
+    timezone: tz,
+    week: { start: start.toISODate(), end: end.minus({ days: 1 }).toISODate() },
+    previous_week: { start: prevStart.toISODate(), end: start.minus({ days: 1 }).toISODate() },
+    ...report,
+    metrics_note: report.recent_readings
+      ? `${report.recent_readings} of ${report.posts_measured} posts this week have only their 1 h or 24 h reading so far (the 7-day reading comes later); their numbers will grow.`
+      : null,
+  };
+}
+
+/**
+ * The numbers shared by the weekly and monthly reports for [start, end), compared with
+ * [prevStart, start): totals with change, per-platform figures, top posts, content mix and
+ * posts that did not go out.
+ */
+export async function periodReportOf(
+  deps: Deps,
+  brand: BrandRow,
+  start: DateTime,
+  end: DateTime,
+  prevStart: DateTime,
+  topN: number,
+) {
+  const tz = brand.timezone;
   const [cur, prev] = await Promise.all([
     loadSamples(deps, brand.id, start.toJSDate(), end.toJSDate()),
     loadSamples(deps, brand.id, prevStart.toJSDate(), start.toJSDate()),
@@ -288,15 +315,11 @@ export async function weeklyReportOf(
     .flatMap((o) =>
       Array.from({ length: Number(o.n) }, () => ({ category: o.category, platform: o.platform })),
     );
-  const recent = cur.filter((s) => s.window === '1h' || s.window === '24h').length;
+  const top = rank(cur, 'engagement', topN) as RichSample[];
   return {
-    brand: brand.slug,
-    timezone: tz,
-    week: { start: start.toISODate(), end: end.minus({ days: 1 }).toISODate() },
-    previous_week: { start: prevStart.toISODate(), end: start.minus({ days: 1 }).toISODate() },
     totals: compareTotals(totals(cur), totals(prev)),
     by_platform: byPlatform,
-    top_posts: (rank(cur, 'engagement', 3) as RichSample[]).map((s) => sampleView(s, tz)),
+    top_posts: top.map((s) => sampleView(s, tz)),
     content_mix: contentMix(
       mixRows,
       brand.profile.content_mix as Record<string, number> | undefined,
@@ -304,12 +327,11 @@ export async function weeklyReportOf(
     did_not_publish: outcome
       .filter((o) => FAILED.includes(o.status))
       .reduce((a, o) => a + Number(o.n), 0),
-    metrics_note:
-      recent > 0
-        ? `${recent} of ${cur.length} posts this week have only their 1 h or 24 h reading so far (the 7-day reading comes later); their numbers will grow.`
-        : null,
+    posts_measured: cur.length,
+    recent_readings: cur.filter((s) => s.window === '1h' || s.window === '24h').length,
     audience_note: cur.some((s) => audienceOf(s.metrics) === null)
       ? 'Some platforms give no reach or views for these posts; engagement_rate uses only posts that do.'
       : null,
+    top,
   };
 }

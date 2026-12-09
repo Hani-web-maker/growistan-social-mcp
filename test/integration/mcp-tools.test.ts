@@ -347,13 +347,16 @@ describe('resources and prompts', () => {
         'plan_week',
         'reply_to_new_comments',
         'weekly_client_report',
+        'monthly_client_report',
         'onboard_brand',
       ]),
     );
     for (const [name, args, needle] of [
       ['reply_to_new_comments', { brand: 'tools-brand' }, 'list_comments'],
       ['weekly_client_report', { brand: 'tools-brand' }, 'weekly_report_data'],
-      ['onboard_brand', { name: 'Acme Builders' }, 'get_connect_link'],
+      ['onboard_brand', { name: 'Acme Builders' }, 'connect link'],
+      ['monthly_client_report', { brand: 'tools-brand' }, 'make_monthly_report'],
+      ['monthly_client_report', { brand: 'tools-brand', month: '2026-11' }, '2026-11'],
       ['plan_week', { brand: 'tools-brand', week_start: '2026-12-14' }, 'suggest_slots'],
     ] as const) {
       const got = await client.getPrompt({ name, arguments: args });
@@ -413,6 +416,57 @@ describe('manager tools through MCP (#35-#39)', () => {
     });
     expect(bad.error).toBe(true);
   });
+});
+
+describe('agency tools through MCP (#40-#42)', () => {
+  it('lists the team, onboarding and report tools with the right hints', async () => {
+    const { tools } = await client.listTools();
+    const by = new Map(tools.map((t) => [t.name, t]));
+    for (const name of ['list_team', 'monthly_report_data'])
+      expect(by.get(name)?.annotations?.readOnlyHint, name).toBe(true);
+    for (const name of ['onboard_brand', 'make_monthly_report', 'set_team_member'])
+      expect(by.get(name)?.annotations?.readOnlyHint, name).not.toBe(true);
+    expect(by.get('remove_team_member')?.annotations?.destructiveHint).toBe(true);
+    expect(by.get('make_monthly_report')?.description).toContain('30 days');
+  });
+
+  it('onboards a client, lists its team, and reports on a month', async () => {
+    const plan = await call('onboard_brand', {
+      slug: 'mcp-onboard',
+      name: 'MCP Onboard Ltd',
+      timezone: 'Asia/Karachi',
+      platforms: ['linkedin'],
+      owners: ['owner@mcp-onboard.test'],
+      dry_run: true,
+    });
+    expect(plan.error, JSON.stringify(plan.body)).toBe(false);
+    expect(await deps.owner.query("SELECT 1 FROM brands WHERE slug = 'mcp-onboard'")).toMatchObject(
+      { rowCount: 0 },
+    );
+    const made = await call('onboard_brand', {
+      slug: 'mcp-onboard',
+      name: 'MCP Onboard Ltd',
+      timezone: 'Asia/Karachi',
+      platforms: ['linkedin'],
+      owners: ['owner@mcp-onboard.test'],
+    });
+    expect(made.error, JSON.stringify(made.body)).toBe(false);
+    expect(made.body.created).toBe(true);
+    expect(made.body.ready).toBe(false);
+    expect(JSON.stringify(made.body.connect_links)).toContain('/connect/');
+    const team = await call('list_team', { brand: 'mcp-onboard' });
+    expect(JSON.stringify(team.body)).toContain('owner@mcp-onboard.test');
+
+    const data = await call('monthly_report_data', { brand: 'tools-brand', month: '2026-11' });
+    expect(data.error, JSON.stringify(data.body)).toBe(false);
+    expect(data.body.month).toBe('2026-11');
+    const bad = await call('monthly_report_data', { brand: 'tools-brand', month: '2026-13' });
+    expect(bad.error).toBe(true);
+    const pdf = await call('make_monthly_report', { brand: 'tools-brand', month: '2026-11' });
+    expect(pdf.error, JSON.stringify(pdf.body)).toBe(false);
+    expect(pdf.body.url).toMatch(/^http:\/\/localhost:3999\/reports\/[\w-]+\.[0-9a-f]{64}$/);
+    expect(pdf.body.bytes).toBeGreaterThan(1000);
+  }, 60_000);
 });
 
 describe('worker loop and maintenance', () => {

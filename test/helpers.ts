@@ -108,7 +108,7 @@ export async function makeDeps(
     cfg,
     db: pools.app,
     enc: new Encryptor(cfg.ENCRYPTION_KEYS, cfg.ENCRYPTION_ACTIVE_KEY_ID),
-    log: createLogger('silent'),
+    log: createLogger(process.env.TEST_LOG ?? 'silent'),
     storage: new MemoryStorage(),
     fetchFn,
     adapters: registry,

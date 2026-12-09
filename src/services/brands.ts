@@ -1,3 +1,4 @@
+import { requireRole } from '../auth/people.js';
 import { z } from 'zod';
 import { asActor, narrowTo } from '../db/scope.js';
 import type { Caller, Deps } from '../context.js';
@@ -93,6 +94,7 @@ export async function requireBrand(deps: Deps, caller: Caller, ref: string): Pro
     }
     // From here on this call sees only this brand, even through a buggy query.
     narrowTo(b.id);
+    if (caller.need && caller.need !== 'viewer') await requireRole(deps, b.id, caller.need);
     return b;
   });
 }
@@ -102,17 +104,7 @@ export async function requireBrand(deps: Deps, caller: Caller, ref: string): Pro
  * front instead of a row-level-security failure half way through.
  */
 export async function requireWritable(deps: Pick<Deps, 'db'>, brandId: string): Promise<void> {
-  const r = await deps.db.query<{ ok: boolean }>(
-    'SELECT $1::uuid = ANY (app_writable_brands()) AS ok',
-    [brandId],
-  );
-  if (!r.rows[0]?.ok) {
-    throw new ToolError(
-      'forbidden',
-      'You can view this brand but not change it.',
-      'Ask a brand owner or an agency admin to make the change, or to give you the manager role.',
-    );
-  }
+  await requireRole(deps, brandId, 'manager');
 }
 
 export function brandView(b: BrandRow, detail = false): Record<string, unknown> {

@@ -7,6 +7,7 @@ import { asActor, withScope } from '../db/scope.js';
 import type { EngagementClient, RemoteComment, RemoteReview } from '../engagement/clients.js';
 import { classify, needsReply, type Classification } from '../engagement/classify.js';
 import { engagementSupport } from '../engagement/registry.js';
+import { decodeCursor, encodeCursor } from '../lib/cursor.js';
 import { ToolError } from '../lib/errors.js';
 import { formatLocal } from '../lib/time.js';
 import { replyDecision } from '../policy/engine.js';
@@ -284,18 +285,7 @@ async function listInbox(
   return asActor(caller.actor, async () => {
     const brand = await requireBrand(deps, caller, input.brand);
     const errors = input.refresh ? await refreshBrand(deps, brand, input.platform) : [];
-    let before: { at: Date; id: string } | null = null;
-    if (input.cursor) {
-      const [iso, id] = Buffer.from(input.cursor, 'base64url').toString().split('|');
-      const at = new Date(iso ?? '');
-      if (!id || Number.isNaN(at.getTime()))
-        throw new ToolError(
-          'invalid_cursor',
-          'The cursor is not valid.',
-          'Call again without cursor.',
-        );
-      before = { at, id };
-    }
+    const before = input.cursor ? decodeCursor(input.cursor) : null;
     const rows = await many<
       InboxRow & { caption: string | null; post_url: string | null; account_name: string }
     >(
@@ -384,9 +374,7 @@ async function listInbox(
       awaiting_approval_total: Number(counts?.awaiting ?? 0),
       items,
       next_cursor:
-        rows.length > input.limit && last
-          ? Buffer.from(`${last.remote_created_at.toISOString()}|${last.id}`).toString('base64url')
-          : null,
+        rows.length > input.limit && last ? encodeCursor(last.remote_created_at, last.id) : null,
       ...(support.length ? { not_covered: support } : {}),
       ...(errors.length ? { refresh_errors: errors } : {}),
     };

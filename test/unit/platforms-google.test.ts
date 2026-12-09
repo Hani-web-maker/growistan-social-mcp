@@ -167,7 +167,7 @@ describe('Google Business Profile adapter', () => {
 
 describe('YouTube adapter', () => {
   const SIZE = 2 * YT_CHUNK + 1000;
-  const SESSION = 'https://upload.test/session/abc';
+  const SESSION = 'https://www.googleapis.com/session/abc';
 
   function yt(state: { have: number; failAt?: number; done?: string }) {
     return fixture([

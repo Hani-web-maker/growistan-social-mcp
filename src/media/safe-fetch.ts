@@ -75,8 +75,9 @@ export interface Downloaded {
   finalUrl: string;
 }
 
+/** No answer (NXDOMAIN, no network) is "unresolvable", reported as such, not a server error. */
 async function defaultResolve(host: string): Promise<string[]> {
-  const res = await lookup(host, { all: true, verbatim: true });
+  const res = await lookup(host, { all: true, verbatim: true }).catch(() => []);
   return res.map((r) => r.address);
 }
 

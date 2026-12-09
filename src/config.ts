@@ -185,6 +185,14 @@ const EnvSchema = z.object({
   ALERT_EMAIL_FROM: z.string().default('alerts@growistan.com'),
   /** Sender of emails to people (approval links). Default: ALERT_EMAIL_FROM. */
   MAIL_FROM: optionalString,
+
+  /** Bearer token for GET /metrics (Prometheus). Unset: /metrics answers 404. */
+  METRICS_TOKEN: optionalString.refine((v) => v === undefined || v.length >= 24, {
+    message: 'METRICS_TOKEN must be at least 24 characters.',
+  }),
+  /** Daily ops email to ALERT_EMAIL_TO at this local hour (0–23) in OPS_TIMEZONE; -1 turns it off. */
+  OPS_EMAIL_HOUR: z.coerce.number().int().min(-1).max(23).default(8),
+  OPS_TIMEZONE: z.string().default('Asia/Karachi'),
 });
 
 export type Config = z.infer<typeof EnvSchema>;

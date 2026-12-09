@@ -1,6 +1,6 @@
 {
   "name": "growistan-social-mcp",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -22,6 +22,7 @@
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
+    "test:load": "vitest run --config vitest.load.config.ts",
     "coverage": "vitest run --coverage",
     "verify:report": "tsx scripts/verify-report.ts"
   },

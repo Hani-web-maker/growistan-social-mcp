@@ -45,7 +45,10 @@ describe('TikTok adapter', () => {
         () => {
           state.order?.push('call');
           n += 1;
-          return ok({ publish_id: `pub_${n}`, upload_url: `https://up.test/u/${n}` });
+          return ok({
+            publish_id: `pub_${n}`,
+            upload_url: `https://open-upload.tiktokapis.com/u/${n}`,
+          });
         },
       ],
       [
@@ -197,7 +200,7 @@ describe('TikTok adapter', () => {
     const stale = new Date(Date.now() - 61 * 60_000).toISOString();
     const r = request({ caption: 'x', privacy: 'private' }, [video(MB)], {
       publish_id: 'pub_0',
-      upload_url: 'https://up.test/u/0',
+      upload_url: 'https://open-upload.tiktokapis.com/u/0',
       upload_url_at: stale,
       chunks_done: 0,
       upload_done: false,
@@ -207,7 +210,7 @@ describe('TikTok adapter', () => {
     expect(r.saved.publish_id).toBe('pub_1');
     const late = request({ caption: 'x', privacy: 'private' }, [video(MB)], {
       publish_id: 'pub_1',
-      upload_url: 'https://up.test/u/1',
+      upload_url: 'https://open-upload.tiktokapis.com/u/1',
       upload_url_at: new Date().toISOString(),
       upload_done: true,
       publish_call_at: new Date(Date.now() - 3 * 3_600_000).toISOString(),
@@ -376,7 +379,7 @@ describe('Pinterest adapter', () => {
         'POST /v5/media',
         () => ({
           media_id: 'MED1',
-          upload_url: 'https://pinterest-media-upload.s3.test/',
+          upload_url: 'https://pinterest-media-upload.s3-accelerate.amazonaws.com/',
           upload_parameters: { key: 'k1', policy: 'p1' },
         }),
       ],

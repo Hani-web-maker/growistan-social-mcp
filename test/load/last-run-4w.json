@@ -1,0 +1,32 @@
+{
+  "at": "2026-12-09T07:07:11.715Z",
+  "brands": 50,
+  "posts": 500,
+  "targets": 4000,
+  "workers": 4,
+  "concurrencyPerWorker": 4,
+  "wallMs": 29260,
+  "firstPassMs": 27231,
+  "targetsPerSecond": 136.7,
+  "latency": {
+    "p50": 13712,
+    "p95": 25820,
+    "max": 27226
+  },
+  "ticks": 1099,
+  "clockAdvances": 3,
+  "platformCalls": 4173,
+  "transientFailures": 193,
+  "lostResponses": 66,
+  "reconciles": 106,
+  "zombieClaims": 40,
+  "statuses": {
+    "published": 4000
+  },
+  "doublePosts": 0,
+  "missing": 0,
+  "mismatched": 0,
+  "duplicateRemoteIds": 0,
+  "postsNotPublished": 0,
+  "auditPublishRows": 4000
+}

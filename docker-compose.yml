@@ -34,6 +34,13 @@ x-app: &app
     migrate: { condition: service_completed_successfully }
     redis: { condition: service_healthy }
     garage: { condition: service_started }
+  # Containment for untrusted media (ffmpeg) and the graphics browser: no Linux capabilities,
+  # no privilege gain through setuid binaries, bounded processes and memory. ffmpeg also runs
+  # under prlimit and Chromium with JavaScript off and no network (docs/design/security.md).
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  pids_limit: 512
+  mem_limit: ${APP_MEM_LIMIT:-2g}
   logging: &logging
     driver: json-file
     options: { max-size: '20m', max-file: '5' }
@@ -75,6 +82,8 @@ services:
       DATABASE_URL: postgres://gsm_worker:${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env}@postgres:5432/growistan
     healthcheck: { disable: true }
     stop_grace_period: 70s
+    # Video conversion: VIDEO_MEMORY_MB (default 4096) per job plus Node itself.
+    mem_limit: ${WORKER_MEM_LIMIT:-6g}
 
   postgres:
     image: postgres:17-alpine

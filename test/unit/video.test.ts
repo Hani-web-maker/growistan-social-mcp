@@ -300,6 +300,82 @@ describe('sandbox', () => {
     expect((e as SandboxError).reason).toBe('failed');
   });
 
+  it('stops a process that uses up its CPU seconds (prlimit --cpu)', async () => {
+    const { dir } = await job();
+    const t0 = Date.now();
+    const e = await runSandboxed(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=1920x1080:rate=60:duration=600',
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryslow',
+        '-f',
+        'null',
+        '-',
+      ],
+      {
+        cwd: dir,
+        timeoutMs: 60_000,
+        cpuSeconds: 1,
+        memoryBytes: 2 * 1024 ** 3,
+        maxFileBytes: 1024,
+      },
+    ).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(SandboxError);
+    expect((e as SandboxError).reason).toBe('limit');
+    expect(Date.now() - t0).toBeLessThan(30_000); // the CPU limit, not the wall clock, stopped it
+  }, 60_000);
+
+  it('refuses to run within too small a memory ceiling (prlimit --as)', async () => {
+    const { dir } = await job();
+    const e = await runSandboxed('ffmpeg', ['-hide_banner', '-version'], {
+      cwd: dir,
+      timeoutMs: 10_000,
+      cpuSeconds: 10,
+      memoryBytes: 8 * 1024 ** 2,
+      maxFileBytes: 1024,
+    }).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(SandboxError);
+  });
+
+  it('a playlist pointing at the network is refused without any connection', async () => {
+    const { createServer } = await import('node:net');
+    let connections = 0;
+    const srv = createServer((s) => {
+      connections += 1;
+      s.destroy();
+    });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      for (const body of [
+        `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nhttp://127.0.0.1:${port}/a.ts\n#EXT-X-ENDLIST\n`,
+        `ffconcat version 1.0\nfile 'http://127.0.0.1:${port}/a.mp4'\n`,
+        `file:///etc/passwd`,
+      ]) {
+        const { dir, input } = await job();
+        await writeFile(input, body);
+        await expect(probeVideoFile(dir, input)).rejects.toMatchObject({
+          code: 'unsupported_media',
+        });
+        await expect(
+          transcodeVideo(dir, input, videoRulesFor('facebook', 'reel')),
+        ).rejects.toMatchObject({ code: 'unsupported_media' });
+      }
+      expect(connections).toBe(0);
+    } finally {
+      srv.close();
+    }
+  });
+
   it('stops a process that exceeds its file-size limit', async () => {
     const { dir } = await job();
     const e = await runSandboxed(

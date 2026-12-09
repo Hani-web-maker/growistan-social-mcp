@@ -51,8 +51,9 @@ section 1 on the same day, because reviews run in parallel and take 1–4 weeks.
 - [ ] **Protect `main`** (repo → Settings → Branches → Add rule for `main`):
       require a pull request, require status checks "Typecheck, lint, format,
       tests, coverage", "Secret scan (gitleaks)", "Docker build + full-stack
-      smoke test", "CodeQL"; block force pushes. (Issue #25.)
-- [ ] Run the installer on the VPS (see `docs/SETUP.md` §3) and connect Claude
+      smoke test", "Dependency audit (pnpm audit)", "CodeQL (JavaScript/TypeScript)";
+      block force pushes. (Issue #25.)
+- [ ] Run the installer on the VPS (see `docs/SETUP.md` §5) and connect Claude
       (see `docs/CONNECT-TO-CLAUDE.md`).
 
 ---

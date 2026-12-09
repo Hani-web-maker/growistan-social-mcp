@@ -1,3 +1,5 @@
+import { requireRole } from '../auth/people.js';
+import type { DbClient } from '../db/pool.js';
 import type pg from 'pg';
 import { z } from 'zod';
 import { asActor } from '../db/scope.js';
@@ -14,6 +16,7 @@ import {
 } from '../db/repo.js';
 import { aggregatePostStatus, type TargetStatus } from '../domain.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
+import { decodeCursor, encodeCursor } from '../lib/cursor.js';
 import { ToolError } from '../lib/errors.js';
 import { formatLocal, resolveWhen, WhenSchema, type Slot, type When } from '../lib/time.js';
 import {
@@ -808,6 +811,7 @@ export async function updatePost(
 ): Promise<Record<string, unknown>> {
   return asActor(caller.actor, async () => {
     return tx(deps.db, async (c) => {
+      await needRoleOn(deps, caller, c, 'posts', input.post_id);
       const { post, targets } = await loadPost(deps, c, caller.brandAccess, input.post_id, true);
       const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [
         post.brand_id,
@@ -938,6 +942,7 @@ export async function cancelPost(
 ): Promise<Record<string, unknown>> {
   return asActor(caller.actor, async () => {
     return tx(deps.db, async (c) => {
+      await needRoleOn(deps, caller, c, 'posts', postId);
       const { post, targets } = await loadPost(deps, c, caller.brandAccess, postId, true);
       const cancelled = targets.filter((t) => CANCELLABLE.includes(t.status));
       const kept = targets.filter((t) => !CANCELLABLE.includes(t.status));
@@ -995,6 +1000,7 @@ export async function retryTarget(
           `Target ${targetId} was not found.`,
           'Use target_id from get_post.',
         );
+      await needRoleOn(deps, caller, c, 'post_targets', targetId);
       const t = await one<TargetRow>(c, 'SELECT * FROM post_targets WHERE id = $1 FOR UPDATE', [
         targetId,
       ]);
@@ -1096,6 +1102,27 @@ export const ListPostsInput = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
+/**
+ * Tools that name a post or target instead of a brand check the caller's role here (issue
+ * #40), before any FOR UPDATE read: a viewer cannot lock rows, so it would otherwise get a
+ * misleading "not found".
+ */
+async function needRoleOn(
+  deps: Deps,
+  caller: Caller,
+  c: DbClient,
+  table: 'posts' | 'post_targets',
+  id: string,
+): Promise<void> {
+  if (!caller.need || caller.need === 'viewer' || !UUID_RE.test(id)) return;
+  const row = await one<{ brand_id: string }>(c, `SELECT brand_id FROM ${table} WHERE id = $1`, [
+    id,
+  ]);
+  if (row) await requireRole(deps, row.brand_id, caller.need);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export async function listPosts(
   deps: Deps,
   caller: Caller,
@@ -1117,9 +1144,7 @@ export async function listPosts(
     };
     const from = parse(input.from, new Date(now.getTime() - 7 * 86_400_000));
     const to = parse(input.to, new Date(now.getTime() + 30 * 86_400_000));
-    const after = input.cursor
-      ? Buffer.from(input.cursor, 'base64url').toString().split('|')
-      : null;
+    const after = input.cursor ? decodeCursor(input.cursor) : null;
     const rows = await many<PostRow>(
       deps.db,
       `SELECT * FROM posts WHERE brand_id = $1
@@ -1132,8 +1157,8 @@ export async function listPosts(
         from,
         to,
         input.status ?? null,
-        after?.[0] ?? null,
-        after?.[1] ?? null,
+        after?.at ?? null,
+        after?.id ?? null,
         input.limit + 1,
       ],
     );
@@ -1166,9 +1191,7 @@ export async function listPosts(
       posts,
       next_cursor:
         rows.length > input.limit && last
-          ? Buffer.from(
-              `${(last.scheduled_at ?? last.created_at).toISOString()}|${last.id}`,
-            ).toString('base64url')
+          ? encodeCursor(last.scheduled_at ?? last.created_at, last.id)
           : null,
     };
   });

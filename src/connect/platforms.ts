@@ -1,3 +1,4 @@
+import { trustedUrl, TRUSTED_HOSTS } from '../adapters/trusted-url.js';
 import { AdapterError, readJson, type FetchFn } from '../adapters/types.js';
 import { graphError } from '../adapters/meta/graph.js';
 import { registerToken } from '../lib/secrets.js';
@@ -104,7 +105,9 @@ export class MetaConnect {
     first.searchParams.set('limit', '100');
     let next: string | undefined = first.toString();
     for (let page = 0; next && page < 20; page += 1) {
-      const res = await this.fetchFn(next, { headers: { Authorization: `Bearer ${userToken}` } });
+      const url =
+        page === 0 ? next : trustedUrl(next, TRUSTED_HOSTS.meta, 'Listing Facebook Pages');
+      const res = await this.fetchFn(url, { headers: { Authorization: `Bearer ${userToken}` } });
       const body = await readJson(res);
       if (!res.ok) throw graphError(res.status, body, 'Listing Facebook Pages');
       for (const p of (body.data ?? []) as Array<{

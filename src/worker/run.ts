@@ -5,6 +5,8 @@ import { sendApprovalEmails } from '../services/approvals.js';
 import { sendQueuedReplies, syncEngagement } from '../services/engagement.js';
 import { backfillMetrics, collectDueMetrics } from '../services/metrics.js';
 import { backfillPhashes, checkAccounts, cleanup } from './maintenance.js';
+import { sendDailyOps } from '../ops/daily.js';
+import { beat } from '../ops/snapshot.js';
 import { Publisher } from './publisher.js';
 import { RenditionWorker } from './renditions.js';
 import { StudioWorker } from './studio.js';
@@ -39,6 +41,8 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
         await sendApprovalEmails(deps);
         await sendQueuedReplies(deps);
         await syncEngagement(deps);
+        await sendDailyOps(deps);
+        await beat(deps);
         if (Date.now() - lastHourly > 3_600_000) {
           lastHourly = Date.now();
           await checkAccounts(deps, alert);

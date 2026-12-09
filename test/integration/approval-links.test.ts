@@ -236,6 +236,21 @@ describe('editing a caption on the approval page', () => {
     expect(bad.text).toContain('mock:');
   });
 
+  it('refuses a control character in the edited text, not a server error', async () => {
+    const { postId, url } = await pendingPost('Caption before.');
+    const p = pathOf(url);
+    const page = await request(app).get(p).set('Cookie', COOKIE);
+    const field = /name="(caption_[0-9a-f-]+)"/.exec(page.text)![1]!;
+    const bad = await request(app)
+      .post(p)
+      .set('Cookie', COOKIE)
+      .type('form')
+      .send({ csrf: csrfOf(page.text), decision: 'approve', [field]: 'Hello\u0000world' });
+    expect(bad.status).toBe(422);
+    expect(bad.text).toContain('control character');
+    expect((await getPost(deps, claude, postId)).status).toBe('pending_approval');
+  });
+
   it('answers an oversized form with 413, not a server error', async () => {
     const { url } = await pendingPost('Oversized form.');
     const p = pathOf(url);

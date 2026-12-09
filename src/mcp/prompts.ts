@@ -179,6 +179,27 @@ export function registerPromptsAndResources(server: McpServer, deps: Deps, calle
   );
 
   server.registerPrompt(
+    'monthly_client_report',
+    {
+      description: 'Make the monthly client report: the PDF link plus a short cover message.',
+      argsSchema: {
+        brand: brandArg,
+        month: z
+          .string()
+          .regex(/^\d{4}-(0[1-9]|1[0-2])$/)
+          .optional()
+          .describe('YYYY-MM; default last month'),
+      },
+    },
+    ({ brand, month }) =>
+      userText(`Prepare the monthly social media report for "${brand}"${month ? ` for ${month}` : ' for last month'}.
+1. monthly_report_data(brand${month ? `, month:"${month}"` : ''}) gives totals with month-over-month change, per-platform numbers, top posts, posts that did not publish and next month's plan.
+2. make_monthly_report with the same arguments renders the PDF (cover, KPIs, top posts with thumbnails, platform breakdown, next month) and returns a link valid 30 days that opens without sign-in.
+3. Write a short message for the client to go with the link: 3 headline numbers with the change versus the previous month, what worked, and next month's focus. Say plainly when a number is missing. Never invent figures.
+4. The link is private to the client: give it to the human to send, never post it publicly.`),
+  );
+
+  server.registerPrompt(
     'onboard_brand',
     {
       description:
@@ -191,10 +212,10 @@ export function registerPromptsAndResources(server: McpServer, deps: Deps, calle
     ({ name, website }) =>
       userText(`Onboard the new brand "${name}"${website ? ` (${website})` : ''}.
 1. Ask the human for anything missing: country and time zone, services, target customers, tone of voice, words to avoid, required disclaimers, posting days and times, which platforms, who approves posts.
-2. onboard_brand (or upsert_brand) with slug, name, timezone, profile (services, audience, voice, content_mix) and brand_kit (colours, fonts, default hashtags, banned words).
-3. Keep the safe default policy (approve_first). Only loosen it with set_policy if the human asks; that itself needs approval.
-4. For each platform call get_connect_link and give the links to the client; list_accounts shows when each is connected.
+2. onboard_brand with slug, name, timezone, profile (services, audience, voice, content_mix), brand_kit (colours, fonts, default hashtags, banned words), posting_slots, platforms, and the client's owners and managers (their Google emails). Try it with dry_run:true first and show the human what will be created.
+3. It returns a connect link per platform: give them to the client (each works once, for 24 hours). Platforms still awaiting API approval say so; connect those later.
+4. Keep the safe default policy (approve_first). Only loosen it with set_policy if the human asks; that itself needs approval.
 5. upload_brand_asset for the logo and any licensed music.
-6. Finish with a checklist: profile done, accounts connected or pending, first week planned (run plan_week).`),
+6. Call onboard_brand again with the same slug as things get done: it skips what is connected and returns the updated checklist (ready:true when every item is done). Then run plan_week for the first week.`),
   );
 }

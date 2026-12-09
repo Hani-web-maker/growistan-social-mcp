@@ -150,54 +150,14 @@ export async function renderPages(
 ): Promise<RenderedPage[]> {
   const release = await slot(o);
   try {
-    const b = await getBrowser(o);
-    const ctx = await b.newContext({
-      viewport: SIZES[size],
-      deviceScaleFactor: 1,
-      javaScriptEnabled: false,
-      offline: true,
-      serviceWorkers: 'block',
-      acceptDownloads: false,
-      bypassCSP: false,
-      locale: 'en-US',
-      timezoneId: 'UTC',
-      colorScheme: 'light',
-      reducedMotion: 'reduce',
-    });
-    ctx.setDefaultTimeout(o.timeoutMs);
-    await ctx.route('**/*', (r) => {
-      blocked += 1;
-      return r.abort('blockedbyclient');
-    });
     try {
-      const out: RenderedPage[] = [];
-      for (const doc of html) {
-        const page = await ctx.newPage();
-        await page.setContent(doc, { waitUntil: 'load', timeout: o.timeoutMs });
-        const fit = (await page.evaluate(`(${AUTO_FIT})(${MIN_FIT})`)) as {
-          scale: number;
-          overflow: string | null;
-        };
-        if (fit.overflow !== null) {
-          throw new ToolError(
-            'text_too_long',
-            `"${fit.overflow}…" does not fit the template even at the smallest text size.`,
-            'Shorten that text, or use a taller size (4:5 or 9:16).',
-          );
-        }
-        const png = await page.screenshot({
-          type: 'png',
-          animations: 'disabled',
-          caret: 'hide',
-          scale: 'css',
-          timeout: o.timeoutMs,
-        });
-        out.push({ png, fit: Math.round(fit.scale * 100) / 100 });
-        await page.close();
-      }
-      return out;
-    } finally {
-      await ctx.close();
+      return await drawPages(html, size, o);
+    } catch (err) {
+      if (err instanceof ToolError) throw err;
+      // Drawing has no side effects, so one retry is safe. A crashed browser is replaced first.
+      const b = browser ? await browser.catch(() => null) : null;
+      if (b && !b.isConnected() && browser) browser = null;
+      return await drawPages(html, size, o);
     }
   } catch (err) {
     if (err instanceof ToolError) throw err;
@@ -205,6 +165,129 @@ export async function renderPages(
       'graphics_failed',
       `The graphic could not be drawn (${(err as Error).message.split('\n')[0]}).`,
       'Try again; if it repeats, tell a Growistan admin.',
+    );
+  } finally {
+    release();
+  }
+}
+
+async function drawPages(
+  html: string[],
+  size: GraphicSize,
+  o: GraphicsOptions,
+): Promise<RenderedPage[]> {
+  const b = await getBrowser(o);
+  const ctx = await b.newContext({
+    viewport: SIZES[size],
+    deviceScaleFactor: 1,
+    javaScriptEnabled: false,
+    offline: true,
+    serviceWorkers: 'block',
+    acceptDownloads: false,
+    bypassCSP: false,
+    locale: 'en-US',
+    timezoneId: 'UTC',
+    colorScheme: 'light',
+    reducedMotion: 'reduce',
+  });
+  ctx.setDefaultTimeout(o.timeoutMs);
+  await ctx.route('**/*', (r) => {
+    blocked += 1;
+    return r.abort('blockedbyclient');
+  });
+  try {
+    const out: RenderedPage[] = [];
+    for (const doc of html) {
+      const page = await ctx.newPage();
+      await page.setContent(doc, { waitUntil: 'load', timeout: o.timeoutMs });
+      const fit = (await page.evaluate(`(${AUTO_FIT})(${MIN_FIT})`)) as {
+        scale: number;
+        overflow: string | null;
+      };
+      if (fit.overflow !== null) {
+        throw new ToolError(
+          'text_too_long',
+          `"${fit.overflow}…" does not fit the template even at the smallest text size.`,
+          'Shorten that text, or use a taller size (4:5 or 9:16).',
+        );
+      }
+      const png = await page.screenshot({
+        type: 'png',
+        animations: 'disabled',
+        caret: 'hide',
+        scale: 'css',
+        timeout: o.timeoutMs,
+      });
+      out.push({ png, fit: Math.round(fit.scale * 100) / 100 });
+      await page.close();
+    }
+    return out;
+  } finally {
+    await ctx.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Print one HTML document to an A4 PDF (monthly reports, #42) with the same isolation as
+ * graphics: JavaScript off, offline, every request aborted, our HTML only (every value
+ * escaped; images inline as data: URIs).
+ */
+export async function renderPdf(html: string, o: GraphicsOptions): Promise<Buffer> {
+  const release = await slot(o);
+  try {
+    const b = await getBrowser(o);
+    const ctx = await b.newContext({
+      viewport: { width: 794, height: 1123 },
+      javaScriptEnabled: false,
+      offline: true,
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      locale: 'en-US',
+      timezoneId: 'UTC',
+      colorScheme: 'light',
+    });
+    ctx.setDefaultTimeout(o.timeoutMs);
+    await ctx.route('**/*', (r) => {
+      blocked += 1;
+      return r.abort('blockedbyclient');
+    });
+    try {
+      const page = await ctx.newPage();
+      const started = Date.now();
+      await page.setContent(html, { waitUntil: 'load', timeout: o.timeoutMs });
+      // page.pdf has no timeout of its own: past the deadline the context is closed, which
+      // ends the print and frees the render slot.
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => {
+            void ctx.close().catch(() => undefined);
+            reject(new Error(`Timeout ${o.timeoutMs}ms exceeded while printing.`));
+          },
+          Math.max(1, o.timeoutMs - (Date.now() - started)),
+        );
+      });
+      try {
+        return await Promise.race([
+          page.pdf({
+            format: 'A4',
+            printBackground: true,
+            margin: { top: '0', bottom: '0', left: '0', right: '0' },
+          }),
+          deadline,
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    } finally {
+      await ctx.close();
+    }
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    throw new ToolError(
+      'report_render_failed',
+      `The PDF could not be made (${(err as Error).message.split('\n')[0]}).`,
+      'Try again; if it repeats, tell a Growistan admin (RUNBOOK: graphics).',
     );
   } finally {
     release();

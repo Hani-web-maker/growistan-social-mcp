@@ -835,7 +835,8 @@ export function videoRulesFor(platform: string, format?: string): VideoRules {
 }
 
 export function rulesFor(platform: string): PlatformRules {
-  const r = RULES[platform];
+  // Own keys only: a name like "__proto__" or "constructor" is not a platform.
+  const r = Object.hasOwn(RULES, platform) ? RULES[platform] : undefined;
   if (!r) throw new Error(`No rules for platform "${platform}".`);
   return r;
 }

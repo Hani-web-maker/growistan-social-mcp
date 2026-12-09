@@ -1,3 +1,4 @@
+import { personAllowed } from '../auth/people.js';
 import express, { type Router } from 'express';
 import { createHash, randomBytes } from 'node:crypto';
 import type { PgOAuthProvider } from '../auth/provider.js';
@@ -77,17 +78,13 @@ export function authRoutes(deps: Deps, provider: PgOAuthProvider): Router {
       const tokens = await g.exchangeCode(req.query.code, redirectUri, st.verifier);
       const claims = g.idClaims(tokens.id_token ?? '');
       const email = claims.email?.toLowerCase();
-      if (
-        !email ||
-        !claims.email_verified ||
-        !deps.cfg.ALLOWED_GOOGLE_EMAILS.map((e) => e.toLowerCase()).includes(email)
-      ) {
+      if (!email || !claims.email_verified || !(await personAllowed(deps, email))) {
         deps.log.warn({ email }, 'sign-in refused: not allow-listed');
         page(
           res,
           403,
           'Not allowed',
-          `<h1>This Google account is not allowed</h1><p>${esc(email ?? 'Unknown account')} cannot approve Growistan Social actions. Sign in with an approved Growistan account.</p>`,
+          `<h1>This Google account is not allowed</h1><p>${esc(email ?? 'Unknown account')} is not an agency admin or a member of any brand. Ask a brand owner to add you, then sign in again.</p>`,
         );
         return;
       }

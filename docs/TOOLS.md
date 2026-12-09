@@ -13,6 +13,27 @@ Times are shown as `YYYY-MM-DD HH:mm Zone (UTC±hh:mm)` next to ISO UTC.
 | `get_brand {brand}`                                                                            | Profile, brand kit (voice, do/don't words, default hashtags, CTA, colours), posting slots, policy. Read before writing captions. |
 | `upsert_brand {brand? , slug, name, timezone, profile?, brand_kit?, posting_slots?, dry_run?}` | Create (slug + timezone required) or update. New brands start `approve_first`.                                                   |
 
+## Team
+
+Roles per brand: `owner` (everything, including the team and policy approvals), `manager` (create,
+schedule, reply, approve posts and replies), `viewer` (read only). Agency admins
+(`ALLOWED_GOOGLE_EMAILS`) manage every brand. A tool the caller's role does not allow returns
+`forbidden` with the role needed.
+
+| Tool                                             | Purpose                                                                                                                                            |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_team {brand}`                              | Members with role, active flag and who added them.                                                                                                 |
+| `set_team_member {brand, email, role, dry_run?}` | Owners: add a person or change their role. They then sign in with that Google account and see only their brands. Errors: `last_owner`, `is_admin`. |
+| `remove_team_member {brand, email, reason}`      | Owners: remove a person; effective on their next request.                                                                                          |
+
+## Onboarding and client reports
+
+| Tool                                                                                                                   | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `onboard_brand {slug, name, timezone, profile?, brand_kit?, posting_slots?, platforms?, owners?, managers?, dry_run?}` | One call to set up a client: creates the brand (admins only; new brands start `approve_first`) or updates it, adds the client's `owners` and `managers` (Google emails), makes a 24 h connect link per platform (Instagram comes with `facebook`; platforms already connected are skipped; platforms awaiting API approval return the reason instead of a link), and returns `checklist`, `accounts` and `ready` (true when every checklist item is done). Call it again as things get done. |
+| `monthly_report_data {brand, month?}`                                                                                  | A brand-local calendar month (`YYYY-MM`, default the last full month): totals and per-platform numbers with month-over-month change, top 5 posts, posts that did not publish, content mix, and next month: posts already scheduled, categories to focus on, best times. `invalid_month` for a bad month.                                                                                                                                                                                     |
+| `make_monthly_report {brand, month?}`                                                                                  | The same month as a PDF: cover with the brand colour and logo, KPIs with change, top posts with thumbnails, platform breakdown, next month's plan. Stored privately; returns a signed `url` valid 30 days that opens without sign-in (share it only with the client). Managers and owners.                                                                                                                                                                                                   |
+
 ## Accounts
 
 | `list_accounts {brand}`              | Connected accounts with status and warnings (expiry, needs_reconnect). Never returns tokens.                                                                                                                                                                                                                                                                                            |
@@ -139,4 +160,5 @@ profiles, TikTok, Pinterest and X have no comment API for this app (`not_covered
 - `brand://{slug}/kit`: brand kit for caption writing.
 - `brand://{slug}/calendar`: posts from now to 30 days ahead.
 - Prompts: `daily_posting_run {brand}`, `plan_week {brand, week_start}`, `reply_to_new_comments {brand}`,
-  `weekly_client_report {brand, week_start?}`, `onboard_brand {name, website?}`.
+  `weekly_client_report {brand, week_start?}`, `monthly_client_report {brand, month?}`,
+  `onboard_brand {name, website?}`.

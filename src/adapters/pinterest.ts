@@ -1,3 +1,4 @@
+import { trustedUrl, TRUSTED_HOSTS } from './trusted-url.js';
 import { randomBytes } from 'node:crypto';
 import {
   AdapterError,
@@ -158,7 +159,7 @@ export class PinterestAdapter implements PlatformAdapter {
       const mp = streamingMultipart(fields, item);
       const up = await call(
         this.fetchFn,
-        String(reg.upload_url),
+        trustedUrl(reg.upload_url, TRUSTED_HOSTS.pinterest, 'Pinterest video upload'),
         {
           method: 'POST',
           headers: { 'Content-Type': mp.contentType, 'Content-Length': String(mp.length) },
