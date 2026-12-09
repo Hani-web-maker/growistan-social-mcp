@@ -183,6 +183,8 @@ const EnvSchema = z.object({
   SMTP_URL: optionalString,
   ALERT_EMAIL_TO: optionalString,
   ALERT_EMAIL_FROM: z.string().default('alerts@growistan.com'),
+  /** Sender of emails to people (approval links). Default: ALERT_EMAIL_FROM. */
+  MAIL_FROM: optionalString,
 });
 
 export type Config = z.infer<typeof EnvSchema>;

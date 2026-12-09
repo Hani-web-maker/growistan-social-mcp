@@ -7,6 +7,7 @@ import { Encryptor } from './lib/crypto.js';
 import { createLogger } from './lib/logger.js';
 import { MemoryStorage, S3Storage, type Storage } from './media/storage.js';
 import { DUE_CHANNEL } from './worker/run.js';
+import { createMailer } from './lib/mailer.js';
 
 export interface Runtime {
   deps: Deps;
@@ -39,7 +40,9 @@ export async function bootstrap(cfg: Config = loadConfig()): Promise<Runtime> {
 
   const fetchFn: typeof fetch = (input, init) =>
     fetch(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(60_000) });
+  const mail = createMailer(cfg);
   const deps: Deps = {
+    ...(mail ? { mail } : {}),
     cfg,
     db,
     enc: new Encryptor(cfg.ENCRYPTION_KEYS, cfg.ENCRYPTION_ACTIVE_KEY_ID),

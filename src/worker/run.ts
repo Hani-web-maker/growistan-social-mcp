@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Deps } from '../context.js';
 import type { Alerter } from '../lib/alerts.js';
+import { sendApprovalEmails } from '../services/approvals.js';
 import { backfillMetrics, collectDueMetrics } from '../services/metrics.js';
 import { backfillPhashes, checkAccounts, cleanup } from './maintenance.js';
 import { Publisher } from './publisher.js';
@@ -34,6 +35,7 @@ export async function runWorker(deps: Deps, alert: Alerter, signal: AbortSignal)
           n = await publisher.tick();
         } while (n > 0 && !signal.aborted);
         await collectDueMetrics(deps);
+        await sendApprovalEmails(deps);
         if (Date.now() - lastHourly > 3_600_000) {
           lastHourly = Date.now();
           await checkAccounts(deps, alert);
