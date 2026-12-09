@@ -115,3 +115,21 @@ mein shamil hain. Har brand ka logo aur licensed music Claude se upload karwayei
 / Nothing to install: ffmpeg, fonts (Inter, DejaVu, including Urdu) and Chromium are in the
 image. Have Claude upload each brand's logo and licensed music (ACTIONS-FOR-HANZALA.md §3).
 Optional tuning in `.env`: `VIDEO_*` (worker) and `GRAPHICS_*` (app); see `.env.example`.
+
+## 9. Email (approval links)
+
+Approval links har brand ke owners aur managers ko email hote hain. `.env` mein `SMTP_URL`
+(`smtps://user:password@smtp.example.com:465`) aur `MAIL_FROM` set karein, phir
+`./deploy/update.sh`. SMTP ke baghair links sirf Claude ke jawab mein aate hain.
+/ Approval links are emailed to each brand's owners and managers. Set `SMTP_URL` and
+`MAIL_FROM` in `.env`, then `./deploy/update.sh`. Without SMTP the links only appear in
+Claude's answers. DNS (SPF/DKIM) steps: [ACTIONS-FOR-HANZALA.md](ACTIONS-FOR-HANZALA.md) §4.
+
+## 10. Comments and reviews
+
+Kuch setup nahi: comments har 15 minute mein sync hote hain. Claude khud jawab tab hi bhejta
+hai jab brand policy `full_auto` ho aur `can_reply_comments` / `can_reply_reviews` ijazat de;
+negative, legal aur sensitive comments hamesha approval ke liye draft hote hain.
+/ Nothing to set up: comments sync every 15 minutes. Claude sends a reply itself only when the
+brand is `full_auto` and `can_reply_comments` / `can_reply_reviews` allow it; negative, legal and
+sensitive comments are always drafted for approval ([TOOLS.md](TOOLS.md) §Engagement).
