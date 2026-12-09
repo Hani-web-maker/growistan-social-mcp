@@ -116,7 +116,7 @@ export interface PlatformAccess {
 }
 
 export function platformAccess(cfg: Config, platform: string): PlatformAccess {
-  const g = GATES[platform];
+  const g = Object.hasOwn(GATES, platform) ? GATES[platform] : undefined;
   if (!g) return { platform, access: 'disabled' };
   const access = g.level(cfg);
   return {

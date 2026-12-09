@@ -247,7 +247,7 @@ export function validateForPlatform(
 
 function validateOptions(platform: string, r: PlatformRules, c: ContentFacts): RuleIssue[] {
   const issues: RuleIssue[] = [];
-  const privacy = PRIVACY[platform];
+  const privacy = Object.hasOwn(PRIVACY, platform) ? PRIVACY[platform] : undefined;
   if (c.privacy !== undefined && !privacy) {
     issues.push({
       severity: 'error',

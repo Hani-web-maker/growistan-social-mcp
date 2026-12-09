@@ -251,3 +251,17 @@ describe('new platforms', () => {
     );
   });
 });
+
+describe('platform names that are object properties', () => {
+  it('are unknown platforms, not prototype lookups', async () => {
+    const { rulesFor } = await import('../../src/rules/platforms.js');
+    const { platformAccess } = await import('../../src/rules/access.js');
+    const { loadConfig } = await import('../../src/config.js');
+    const { testEnv } = await import('../helpers.js');
+    const cfg = loadConfig(testEnv());
+    for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      expect(() => rulesFor(name)).toThrow(/No rules/);
+      expect(platformAccess(cfg, name)).toEqual({ platform: name, access: 'disabled' });
+    }
+  });
+});

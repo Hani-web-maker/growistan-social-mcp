@@ -16,6 +16,7 @@ import {
 } from '../db/repo.js';
 import { aggregatePostStatus, type TargetStatus } from '../domain.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
+import { decodeCursor, encodeCursor } from '../lib/cursor.js';
 import { ToolError } from '../lib/errors.js';
 import { formatLocal, resolveWhen, WhenSchema, type Slot, type When } from '../lib/time.js';
 import {
@@ -1143,9 +1144,7 @@ export async function listPosts(
     };
     const from = parse(input.from, new Date(now.getTime() - 7 * 86_400_000));
     const to = parse(input.to, new Date(now.getTime() + 30 * 86_400_000));
-    const after = input.cursor
-      ? Buffer.from(input.cursor, 'base64url').toString().split('|')
-      : null;
+    const after = input.cursor ? decodeCursor(input.cursor) : null;
     const rows = await many<PostRow>(
       deps.db,
       `SELECT * FROM posts WHERE brand_id = $1
@@ -1158,8 +1157,8 @@ export async function listPosts(
         from,
         to,
         input.status ?? null,
-        after?.[0] ?? null,
-        after?.[1] ?? null,
+        after?.at ?? null,
+        after?.id ?? null,
         input.limit + 1,
       ],
     );
@@ -1192,9 +1191,7 @@ export async function listPosts(
       posts,
       next_cursor:
         rows.length > input.limit && last
-          ? Buffer.from(
-              `${(last.scheduled_at ?? last.created_at).toISOString()}|${last.id}`,
-            ).toString('base64url')
+          ? encodeCursor(last.scheduled_at ?? last.created_at, last.id)
           : null,
     };
   });

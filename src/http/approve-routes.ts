@@ -1,3 +1,4 @@
+import { hasNul } from '../lib/cursor.js';
 import { ROLE_RANK, roleOn, type Role } from '../auth/people.js';
 import express, { type Router } from 'express';
 import type { Deps } from '../context.js';
@@ -222,6 +223,13 @@ export function approveRoutes(deps: Deps): Router {
       const refused = await approverProblem(deps, session.email, a);
       if (refused)
         return page(res, 403, 'Not allowed', `<h1>Not allowed</h1><p>${esc(refused)}</p>`);
+      if (hasNul(req.body))
+        return page(
+          res,
+          422,
+          'Fix the text',
+          `<h1>The text contains a control character</h1><p>Nothing was approved. <a href="${esc(req.originalUrl)}">Go back</a> and retype the text.</p>`,
+        );
       const decision = req.body?.decision === 'approve' ? 'approved' : 'rejected';
       const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 500) : null;
       const actor: Actor = { id: session.email, type: 'human', email: session.email };

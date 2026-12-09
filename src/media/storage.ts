@@ -38,6 +38,20 @@ export interface Storage {
   getPublicRange(key: string, start: number, end: number): Promise<Buffer>;
 }
 
+const KEY = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,511}$/;
+
+/**
+ * Every object key is built by the server (`brands/<uuid>/originals/<uuid>`, `r/<uuid>.mp4`,
+ * `reports/<uuid>/<month>-<random>.pdf`); none comes from a caller. Still, both stores refuse
+ * anything that could step out of its prefix (`..`, `.`, empty segments, a leading slash,
+ * backslashes, `%`, NUL, spaces) in case a future caller ever passes one through.
+ */
+export function checkKey(key: string): string {
+  if (!KEY.test(key) || key.split('/').some((s) => s === '' || s === '.' || s === '..'))
+    throw new Error(`Refused storage key ${JSON.stringify(key.slice(0, 80))}.`);
+  return key;
+}
+
 export class S3Storage implements Storage {
   private readonly s3: S3Client;
 
@@ -57,6 +71,7 @@ export class S3Storage implements Storage {
   }
 
   async putPrivate(key: string, body: Buffer, mime: string): Promise<void> {
+    checkKey(key);
     await this.s3.send(
       new PutObjectCommand({
         Bucket: this.cfg.S3_BUCKET_PRIVATE,
@@ -68,10 +83,12 @@ export class S3Storage implements Storage {
   }
 
   async getPrivate(key: string): Promise<Buffer> {
+    checkKey(key);
     return this.get(this.cfg.S3_BUCKET_PRIVATE, key);
   }
 
   async putPublic(key: string, body: Buffer, mime: string): Promise<string> {
+    checkKey(key);
     await this.s3.send(
       new PutObjectCommand({
         Bucket: this.cfg.S3_BUCKET_PUBLIC,
@@ -85,18 +102,22 @@ export class S3Storage implements Storage {
   }
 
   async getPublic(key: string): Promise<Buffer> {
+    checkKey(key);
     return this.get(this.cfg.S3_BUCKET_PUBLIC, key);
   }
 
   async deletePublic(key: string): Promise<void> {
+    checkKey(key);
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.S3_BUCKET_PUBLIC, Key: key }));
   }
 
   async deletePrivate(key: string): Promise<void> {
+    checkKey(key);
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.S3_BUCKET_PRIVATE, Key: key }));
   }
 
   publicUrl(key: string): string {
+    checkKey(key);
     return `${this.cfg.MEDIA_PUBLIC_BASE_URL}/${key}`;
   }
 
@@ -110,6 +131,7 @@ export class S3Storage implements Storage {
   }
 
   async getPrivateToFile(key: string, path: string): Promise<void> {
+    checkKey(key);
     const res = await this.s3.send(
       new GetObjectCommand({ Bucket: this.cfg.S3_BUCKET_PRIVATE, Key: key }),
     );
@@ -118,6 +140,7 @@ export class S3Storage implements Storage {
   }
 
   async putPrivateFile(key: string, path: string, mime: string): Promise<void> {
+    checkKey(key);
     const { size } = await stat(path);
     await this.s3.send(
       new PutObjectCommand({
@@ -131,6 +154,7 @@ export class S3Storage implements Storage {
   }
 
   async putPublicFile(key: string, path: string, mime: string): Promise<string> {
+    checkKey(key);
     const { size } = await stat(path);
     await this.s3.send(
       new PutObjectCommand({
@@ -146,6 +170,7 @@ export class S3Storage implements Storage {
   }
 
   async getPublicRange(key: string, start: number, end: number): Promise<Buffer> {
+    checkKey(key);
     const res = await this.s3.send(
       new GetObjectCommand({
         Bucket: this.cfg.S3_BUCKET_PUBLIC,
@@ -158,6 +183,7 @@ export class S3Storage implements Storage {
   }
 
   private async get(bucket: string, key: string): Promise<Buffer> {
+    checkKey(key);
     const res = await this.s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
     if (!res.Body) throw new Error(`Object ${key} has no body.`);
     return Buffer.from(await res.Body.transformToByteArray());
@@ -172,44 +198,55 @@ export class MemoryStorage implements Storage {
   constructor(private readonly base = 'https://media.test') {}
 
   async putPrivate(key: string, body: Buffer, mime: string): Promise<void> {
+    checkKey(key);
     this.priv.set(key, { body, mime });
   }
   async getPrivate(key: string): Promise<Buffer> {
+    checkKey(key);
     const o = this.priv.get(key);
     if (!o) throw new Error(`No private object ${key}`);
     return o.body;
   }
   async putPublic(key: string, body: Buffer, mime: string): Promise<string> {
+    checkKey(key);
     this.pub.set(key, { body, mime });
     return this.publicUrl(key);
   }
   async getPublic(key: string): Promise<Buffer> {
+    checkKey(key);
     const o = this.pub.get(key);
     if (!o) throw new Error(`No public object ${key}`);
     return o.body;
   }
   async deletePublic(key: string): Promise<void> {
+    checkKey(key);
     this.pub.delete(key);
   }
   async deletePrivate(key: string): Promise<void> {
+    checkKey(key);
     this.priv.delete(key);
   }
   publicUrl(key: string): string {
+    checkKey(key);
     return `${this.base}/${key}`;
   }
   async healthy(): Promise<boolean> {
     return true;
   }
   async getPrivateToFile(key: string, path: string): Promise<void> {
+    checkKey(key);
     await writeFile(path, await this.getPrivate(key), { mode: 0o600 });
   }
   async putPrivateFile(key: string, path: string, mime: string): Promise<void> {
+    checkKey(key);
     await this.putPrivate(key, await readFile(path), mime);
   }
   async putPublicFile(key: string, path: string, mime: string): Promise<string> {
+    checkKey(key);
     return this.putPublic(key, await readFile(path), mime);
   }
   async getPublicRange(key: string, start: number, end: number): Promise<Buffer> {
+    checkKey(key);
     return Buffer.from((await this.getPublic(key)).subarray(start, end));
   }
 }

@@ -1,3 +1,4 @@
+import { trustedUrl, TRUSTED_HOSTS } from './trusted-url.js';
 import { googleError } from './gbp.js';
 import {
   AdapterError,
@@ -164,6 +165,7 @@ export class YouTubeAdapter implements PlatformAdapter {
     const location = res.headers.get('location');
     if (!res.ok || !location)
       throw this.fail(res.status, await readJson(res), 'YouTube upload start');
+    trustedUrl(location, TRUSTED_HOSTS.youtube, 'YouTube upload start');
     // From here, the last byte publishes: a crash after this is settled by asking the session.
     await req.saveCheckpoint({
       upload_url: location,
@@ -181,7 +183,7 @@ export class YouTubeAdapter implements PlatformAdapter {
   ): Promise<{ offset: number; videoId?: string; gone?: boolean }> {
     const res = await call(
       this.fetchFn,
-      uploadUrl,
+      trustedUrl(uploadUrl, TRUSTED_HOSTS.youtube, 'YouTube upload status'),
       {
         method: 'PUT',
         headers: {

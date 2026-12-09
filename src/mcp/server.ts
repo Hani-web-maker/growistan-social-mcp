@@ -24,6 +24,7 @@ import {
 } from '../db/repo.js';
 import { asActor } from '../db/scope.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
+import { hasNul } from '../lib/cursor.js';
 import { ToolError } from '../lib/errors.js';
 import { deletePublishedPost } from '../services/delete.js';
 import { getPostMetrics } from '../services/metrics.js';
@@ -179,6 +180,13 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
           });
           try {
             const a = args as Record<string, unknown>;
+            // Postgres text cannot hold NUL; refuse it here rather than fail in a query.
+            if (hasNul(a))
+              throw new ToolError(
+                'invalid_text',
+                'The input contains a NUL character (\\u0000), which is not allowed in text.',
+                'Remove control characters from the text and call again.',
+              );
             const key =
               typeof a.idempotency_key === 'string' && name !== 'create_post' && !a.dry_run
                 ? a.idempotency_key
@@ -326,7 +334,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     async (a) => ({
       rules_version: RULES_VERSION,
       platforms: (a.platforms ?? Object.keys(RULES).filter((p) => p !== 'mock')).map((p) => {
-        if (!RULES[p])
+        if (!Object.hasOwn(RULES, p))
           throw new ToolError(
             'platform_unsupported',
             `Unknown platform "${p}".`,
@@ -716,7 +724,10 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       brand: brandArg.optional(),
       since: z.string().optional().describe('ISO time; default 24 h ago.'),
       until: z.string().optional(),
-      cursor: z.string().optional(),
+      cursor: z
+        .string()
+        .regex(/^\d{1,18}$/, 'Use the next_cursor of the previous page.')
+        .optional(),
       limit: z.number().int().min(1).max(100).default(30),
     }),
     { readOnly: true },
