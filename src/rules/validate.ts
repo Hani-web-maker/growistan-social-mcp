@@ -121,7 +121,10 @@ export function validateForPlatform(
       fix: 'Shorten the first comment.',
     });
   }
-  if (!r.links_clickable_in_caption.value && (content.link || URL_RE.test(content.caption))) {
+  if (
+    !r.links_clickable_in_caption.value &&
+    ((content.link && !r.link_button) || URL_RE.test(content.caption))
+  ) {
     issues.push({
       severity: 'warning',
       code: 'link_not_clickable',

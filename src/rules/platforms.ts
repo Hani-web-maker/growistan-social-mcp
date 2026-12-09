@@ -85,6 +85,8 @@ export interface PlatformRules {
   first_comment: Fact<boolean>;
   links_clickable_in_caption: Fact<boolean>;
   link_advice?: string;
+  /** `link` is published as a button (not in the text), so only URLs in the caption warn. */
+  link_button?: boolean;
   /** Image rules; null = the platform publishes video only (YouTube, TikTok). */
   image: ImageRules | null;
   /** `video_items`: whether a multi-media post may contain videos (else a video post has exactly one item). */
@@ -409,7 +411,8 @@ export const RULES: Record<string, PlatformRules> = {
       'the reference does not say; links in the summary are shown as plain text, so we steer links to the call-to-action button',
     ),
     link_advice:
-      'Set link (it becomes the post button) and per_platform.gbp.call_to_action (default LEARN_MORE).',
+      'Put the link in `link`, not the text: it becomes the post button (per_platform.gbp.call_to_action, default LEARN_MORE).',
+    link_button: true,
     image: {
       accepted_mimes: fact(['image/jpeg', 'image/png'], GBP_PHOTOS, GBP_PHOTO_NOTE),
       output_mime: 'image/jpeg',
