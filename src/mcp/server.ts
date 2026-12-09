@@ -105,8 +105,9 @@ How to work:
 5. validate_post first, then create_post with an idempotency_key. Times are brand-local unless you pass a timezone: when={type:"at", local:"2026-12-08T10:00"}.
 6. The server enforces each brand's policy (autonomy, caps, duplicate captions and look-alike photos, banned words, disclaimers, kill switch). If something needs approval the result has an approval_url; approvers are also emailed. Never try to work around a block: follow the "fix" in the error.
 7. Engagement: list_comments and list_reviews are a unified inbox (newest first, needs_reply by default). reply_to_comment / reply_to_review send or, for negative, legal or sensitive items, draft for approval.
-8. Results: get_post, get_metrics, top_posts and weekly_report_data. Scheduled posts publish from the server even when no chat is open.
-Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice). Prompts: daily_posting_run, plan_week, reply_to_new_comments, weekly_client_report, onboard_brand. Resources: rules://platforms, templates://studio, brand://{slug}/kit, brand://{slug}/calendar.`;
+8. Results: get_post, get_metrics, top_posts, weekly_report_data and monthly_report_data; make_monthly_report turns the month into a PDF for the client with a 30-day link. Scheduled posts publish from the server even when no chat is open.
+9. New client: onboard_brand creates the brand, adds the client's owners and managers and returns connect links and a checklist; call it again as things get done. Team: list_team, set_team_member, remove_team_member (owners). Each person sees only their brands; a tool their role does not allow returns forbidden.
+Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice). Prompts: daily_posting_run, plan_week, reply_to_new_comments, weekly_client_report, monthly_client_report, onboard_brand. Resources: rules://platforms, templates://studio, brand://{slug}/kit, brand://{slug}/calendar.`;
 
 const brandArg = z.string().min(1).max(100).describe('Brand id (uuid) or slug, from list_brands.');
 const idem = z

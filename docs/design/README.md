@@ -24,3 +24,4 @@ against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VE
 | [tool-design.md](tool-design.md)       | MCP tool surface and conventions                                                                     |
 | [team.md](team.md)                     | Team roles: owner, manager, viewer; sign-in; enforcement                                             |
 | [manager.md](manager.md)               | Calendar, analytics, approval email, comment and review inbox                                        |
+| [agency.md](agency.md)                 | Onboarding, monthly report PDF and its signed link, /ready, /metrics, daily ops email, load          |
