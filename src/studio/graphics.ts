@@ -210,3 +210,50 @@ export async function renderPages(
     release();
   }
 }
+
+/**
+ * Print one HTML document to an A4 PDF (monthly reports, #42) with the same isolation as
+ * graphics: JavaScript off, offline, every request aborted, our HTML only (every value
+ * escaped; images inline as data: URIs).
+ */
+export async function renderPdf(html: string, o: GraphicsOptions): Promise<Buffer> {
+  const release = await slot(o);
+  try {
+    const b = await getBrowser(o);
+    const ctx = await b.newContext({
+      viewport: { width: 794, height: 1123 },
+      javaScriptEnabled: false,
+      offline: true,
+      serviceWorkers: 'block',
+      acceptDownloads: false,
+      locale: 'en-US',
+      timezoneId: 'UTC',
+      colorScheme: 'light',
+    });
+    ctx.setDefaultTimeout(o.timeoutMs);
+    await ctx.route('**/*', (r) => {
+      blocked += 1;
+      return r.abort('blockedbyclient');
+    });
+    try {
+      const page = await ctx.newPage();
+      await page.setContent(html, { waitUntil: 'load', timeout: o.timeoutMs });
+      return await page.pdf({
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '0', bottom: '0', left: '0', right: '0' },
+      });
+    } finally {
+      await ctx.close();
+    }
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    throw new ToolError(
+      'report_render_failed',
+      `The PDF could not be made (${(err as Error).message.split('\n')[0]}).`,
+      'Try again; if it repeats, tell a Growistan admin (RUNBOOK: graphics).',
+    );
+  } finally {
+    release();
+  }
+}

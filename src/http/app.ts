@@ -1,3 +1,4 @@
+import { reportRoutes } from './report-routes.js';
 import { callerFor } from '../auth/people.js';
 import { randomUUID } from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -156,6 +157,7 @@ export function createApp(
   );
   app.use(authRoutes(deps, provider));
   app.use(approveRoutes(deps));
+  app.use(reportRoutes(deps));
   app.use(connectRoutes(deps));
   app.use(legalRoutes(deps));
 

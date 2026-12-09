@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { Caller, Deps } from '../context.js';
 import { scrubSecrets } from '../lib/secrets.js';
 import { registerPromptsAndResources } from './prompts.js';
+import { OnboardInput, onboardBrand } from '../services/onboard.js';
+import { makeMonthlyReport, MonthlyReportInput, monthlyReportData } from '../services/reports.js';
 import {
   ListTeamInput,
   listTeam,
@@ -470,6 +472,14 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     (a, caller) => getPostMetrics(deps, caller, a),
   );
 
+  tool(
+    'onboard_brand',
+    'Set up a new client brand in one call, or complete one: creates it (admins only) with profile, brand kit and posting times, adds the client owners and managers, makes a connect link for each platform (skipping ones already connected; platforms awaiting approval say so), and returns a checklist plus account health. New brands start with the safe approve_first policy. Safe to call again as things get done.',
+    OnboardInput,
+    {},
+    (a, caller) => onboardBrand(deps, caller, a),
+  );
+
   // ---------------- team ----------------
 
   tool(
@@ -562,6 +572,22 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     WeeklyReportInput,
     { readOnly: true },
     (a, caller) => weeklyReportData(deps, caller, a),
+  );
+
+  tool(
+    'monthly_report_data',
+    'Numbers for a monthly client report (brand-local calendar month; default the last full month): totals and per-platform figures with month-over-month change, top 5 posts, posts that did not publish, content mix, and next month: posts already scheduled, categories to focus on and best times.',
+    MonthlyReportInput,
+    { readOnly: true },
+    (a, caller) => monthlyReportData(deps, caller, a),
+  );
+
+  tool(
+    'make_monthly_report',
+    'Make the monthly client report as a PDF (cover, KPIs with change on last month, top posts with thumbnails, platform breakdown, next month plan) and return a signed link valid 30 days that opens without sign-in: share it only with the client.',
+    MonthlyReportInput,
+    { idempotent: true },
+    (a, caller) => makeMonthlyReport(deps, caller, a),
   );
 
   tool(
