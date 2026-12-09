@@ -51,11 +51,58 @@ const meta: Gate = {
   goLive: 'META_APP_REVIEW=approved',
 };
 
+/** A platform whose approval state is one `.env` value: pending | development | approved. */
+function approvalGate(flag: keyof Config, issue: number, limits: string): Gate {
+  return {
+    flag,
+    issue,
+    level: (c) => LEVELS[c[flag] as string]!,
+    limits,
+    goLive: `${String(flag)}=approved`,
+  };
+}
+
 export const GATES: Record<string, Gate> = {
   facebook: meta,
   instagram: meta,
   // Member posting (w_member_social) is self-serve: no review. Company pages are linkedin_org.
   linkedin: { level: () => 'live' },
+  linkedin_org: approvalGate(
+    'LINKEDIN_CMA_ACCESS',
+    4,
+    'LinkedIn Community Management API, Development tier: 500 API calls per app and 100 per member a day; enough for a few pages.',
+  ),
+  gbp: approvalGate(
+    'GBP_API_ACCESS',
+    3,
+    'Google Business Profile API access is granted per project; until then Google allows 0 requests.',
+  ),
+  youtube: approvalGate(
+    'YOUTUBE_API_AUDIT',
+    5,
+    'YouTube default quota: 100 uploads and 10,000 other units a day per project; the audit raises it.',
+  ),
+  tiktok: approvalGate(
+    'TIKTOK_AUDIT',
+    2,
+    'TikTok app not audited yet: every post is private (only the account owner sees it) and at most 5 accounts can post per 24 h.',
+  ),
+  pinterest: approvalGate(
+    'PINTEREST_ACCESS',
+    29,
+    'Pinterest Trial access: pins are created in the Pinterest sandbox, not on the public board.',
+  ),
+  threads: approvalGate(
+    'THREADS_APP_REVIEW',
+    28,
+    'Threads app not reviewed yet: only accounts added as Threads testers on the app can connect and post.',
+  ),
+  x: {
+    flag: 'X_ENABLED',
+    issue: 14,
+    level: (c) => (c.X_ENABLED ? 'live' : 'disabled'),
+    goLive: 'X_ENABLED=true',
+  },
   google_drive: { level: () => 'live' },
   mock: { level: () => 'live' },
 };
@@ -99,8 +146,10 @@ export function requireLiveApi(cfg: Config, platform: string): PlatformAccess {
     throw new ToolError(
       'platform_disabled',
       `${platform} is switched off on this server.`,
-      `Remove ${platform}, or ask an admin to enable it.`,
-      { platform },
+      a.go_live
+        ? `Remove ${platform}, or ask an admin to set ${a.go_live} in the server .env (${a.issue_url}).`
+        : `Remove ${platform}, or ask an admin to enable it.`,
+      { platform, ...(a.issue_url ? { issue: a.issue_url } : {}) },
     );
   }
   return a;

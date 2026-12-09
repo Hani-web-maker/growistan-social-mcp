@@ -22,7 +22,9 @@ describe('rules data', () => {
   it('has a source for every fact', () => {
     for (const r of Object.values(RULES)) {
       expect(r.caption_max.source).toBeTruthy();
-      expect(r.image.max_bytes.source).toBeTruthy();
+      if (r.image) expect(r.image.max_bytes.source).toBeTruthy();
+      for (const v of Object.values(r.video?.formats ?? {}))
+        expect(v.max_bytes.source).toBeTruthy();
     }
   });
   it('exposes a compact view and rejects unknown platforms', () => {
@@ -116,5 +118,136 @@ describe('validateForPlatform', () => {
     ]);
     expect(codes(r)).toEqual(['first_comment_too_long', 'needs_rendition']);
     expect(r[1]!.message).toMatch(/reduce resolution/);
+  });
+});
+
+describe('new platforms', () => {
+  const vid = (p: Partial<MediaFacts> = {}): MediaFacts => ({
+    id: 'v1',
+    kind: 'video',
+    mime: 'video/mp4',
+    width: 1080,
+    height: 1920,
+    bytes: 5_000_000,
+    durationMs: 20_000,
+    ...p,
+  });
+
+  const errs = (xs: { code: string; severity: string }[]) =>
+    xs.filter((x) => x.severity === 'error').map((x) => x.code);
+
+  it('has rules for every publish platform', () => {
+    for (const p of ['linkedin_org', 'gbp', 'youtube', 'tiktok', 'pinterest', 'threads', 'x']) {
+      expect(rulesFor(p).platform).toBe(p);
+    }
+    expect(rulesFor('linkedin_org').caption_max.value).toBe(rulesFor('linkedin').caption_max.value);
+    expect(compactRules('youtube')).toMatchObject({ image: null, media_required: true });
+  });
+
+  it('requires a TikTok privacy choice and refuses invalid values', () => {
+    expect(errs(validateForPlatform('tiktok', { caption: 'x' }, [vid()]))).toEqual([
+      'privacy_required',
+    ]);
+    expect(
+      errs(validateForPlatform('tiktok', { caption: 'x', privacy: 'followers' }, [vid()])),
+    ).toEqual([]);
+    expect(
+      errs(validateForPlatform('tiktok', { caption: 'x', privacy: 'unlisted' }, [vid()])),
+    ).toEqual(['privacy_invalid']);
+    expect(
+      errs(validateForPlatform('youtube', { caption: 'x', privacy: 'unlisted' }, [vid()])),
+    ).toEqual([]);
+    expect(errs(validateForPlatform('youtube', { caption: 'x' }, [vid()]))).toEqual([]);
+    expect(errs(validateForPlatform('facebook', { caption: 'x', privacy: 'public' }, []))).toEqual([
+      'option_unsupported',
+    ]);
+  });
+
+  it('keeps per-platform options on their platform', () => {
+    expect(
+      codes(
+        validateForPlatform('instagram', { caption: 'x', interactions: { duet: true } }, [img()]),
+      ),
+    ).toEqual(['option_unsupported']);
+    expect(errs(validateForPlatform('x', { caption: 'x', call_to_action: 'BOOK' }, []))).toEqual([
+      'option_unsupported',
+    ]);
+  });
+
+  it('is video only on YouTube and TikTok', () => {
+    const yt = validateForPlatform('youtube', { caption: 'x' }, [img()]);
+    expect(errs(yt)).toEqual(['image_not_supported']);
+    expect(yt.find((x) => x.code === 'image_not_supported')!.message).toContain('video only');
+    const none = validateForPlatform('youtube', { caption: 'x' }, []);
+    expect(none[0]).toMatchObject({
+      code: 'media_required',
+      message: 'YouTube channel posts need a video.',
+    });
+    expect(
+      codes(
+        validateForPlatform('tiktok', { caption: 'x', privacy: 'public' }, [
+          vid(),
+          vid({ id: 'v2' }),
+        ]),
+      ),
+    ).toContain('too_many_media');
+    expect(
+      codes(
+        validateForPlatform('tiktok', { caption: 'x', privacy: 'public' }, [
+          vid({ durationMs: 200_000 }),
+        ]),
+      ),
+    ).toContain('video_too_long');
+  });
+
+  it('allows one photo and no video on Business Profile, and a link for buttons other than CALL', () => {
+    expect(errs(validateForPlatform('gbp', { caption: 'Open late' }, [img()]))).toEqual([]);
+    expect(errs(validateForPlatform('gbp', { caption: 'x' }, [img(), img({ id: 'm2' })]))).toEqual([
+      'too_many_media',
+    ]);
+    expect(errs(validateForPlatform('gbp', { caption: 'x' }, [vid()]))).toEqual([
+      'video_not_supported',
+    ]);
+    expect(errs(validateForPlatform('gbp', { caption: 'x', call_to_action: 'BOOK' }, []))).toEqual([
+      'cta_needs_link',
+    ]);
+    expect(errs(validateForPlatform('gbp', { caption: 'x', call_to_action: 'CALL' }, []))).toEqual(
+      [],
+    );
+    expect(
+      codes(
+        validateForPlatform('gbp', { caption: 'See https://a.test', link: 'https://a.test' }, []),
+      ),
+    ).toEqual(['link_not_clickable']);
+    expect(errs(validateForPlatform('gbp', { caption: 'a'.repeat(1501) }, []))).toEqual([
+      'caption_too_long',
+    ]);
+  });
+
+  it('applies Pinterest, Threads and X limits', () => {
+    expect(errs(validateForPlatform('pinterest', { caption: 'x' }, []))).toEqual([
+      'media_required',
+    ]);
+    expect(errs(validateForPlatform('pinterest', { caption: 'a'.repeat(801) }, [img()]))).toEqual([
+      'caption_too_long',
+    ]);
+    const six = Array.from({ length: 6 }, (_, i) => img({ id: `m${i}` }));
+    expect(errs(validateForPlatform('pinterest', { caption: 'x' }, six))).toEqual([
+      'too_many_media',
+    ]);
+    expect(errs(validateForPlatform('threads', { caption: 'a'.repeat(500) }, []))).toEqual([]);
+    expect(errs(validateForPlatform('threads', { caption: 'a'.repeat(501) }, []))).toEqual([
+      'caption_too_long',
+    ]);
+    expect(
+      errs(validateForPlatform('threads', { caption: 'x' }, [img({ width: 300, height: 300 })])),
+    ).toContain('image_too_small');
+    expect(errs(validateForPlatform('threads', { caption: 'x' }, [img(), vid()]))).toEqual([]);
+    expect(errs(validateForPlatform('x', { caption: 'a'.repeat(281) }, []))).toEqual([
+      'caption_too_long',
+    ]);
+    expect(errs(validateForPlatform('x', { caption: 'x' }, [img(), vid()]))).toContain(
+      'video_must_be_alone',
+    );
   });
 });

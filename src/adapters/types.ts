@@ -53,6 +53,12 @@ export interface PublishContent {
   alt_text?: string;
   /** Video format ("feed", "reel", "carousel_item") the media was rendered for. */
   format?: string;
+  /** TikTok / YouTube visibility chosen for the post (TikTok has no default). */
+  privacy?: 'public' | 'followers' | 'friends' | 'private' | 'unlisted';
+  /** TikTok interactions to allow (all off unless set). */
+  interactions?: { comments?: boolean; duet?: boolean; stitch?: boolean };
+  /** Google Business Profile call-to-action button. */
+  call_to_action?: string;
 }
 
 export interface PublishRequest {
@@ -174,6 +180,20 @@ export async function call(
       'Will retry automatically.',
     );
   }
+}
+
+/**
+ * The id from a successful platform reply. A 2xx without one is treated as an unclear outcome:
+ * retryable, so the worker reconciles (publish_call_at is already saved) instead of storing
+ * "undefined" as the remote id.
+ */
+export function idOf(value: unknown, what: string): string {
+  if ((typeof value === 'string' && value) || typeof value === 'number') return String(value);
+  throw new AdapterError(
+    'retryable',
+    `${what}: the platform replied without an id.`,
+    'Will check whether the post exists before trying again.',
+  );
 }
 
 /** Milliseconds since an ISO timestamp saved in a checkpoint (Infinity if absent). */

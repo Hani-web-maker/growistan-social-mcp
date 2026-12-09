@@ -92,6 +92,17 @@ describe('brands, accounts, media', () => {
     expect(JSON.stringify(r.body)).not.toContain('tok-'); // never return tokens
     const link = await call('get_connect_link', { brand: 'tools-brand', platform: 'linkedin' });
     expect(link.body.url).toMatch(/\/connect\/cl_/);
+    // Every connect platform passes the tool schema; the gate or missing app answers.
+    const yt = await call('get_connect_link', { brand: 'tools-brand', platform: 'youtube' });
+    expect(yt.body.url).toMatch(/\/connect\/cl_/); // Google client configured, development
+    expect(yt.body.access_notice).toMatch(/100 uploads/);
+    const tt = await call('get_connect_link', { brand: 'tools-brand', platform: 'tiktok' });
+    expect([tt.error, tt.body.error]).toEqual([true, 'platform_not_configured']);
+    const x = await call('get_connect_link', { brand: 'tools-brand', platform: 'x' });
+    expect([x.error, x.body.error]).toEqual([true, 'platform_not_configured']);
+    const bad = await call('get_connect_link', { brand: 'tools-brand', platform: 'myspace' });
+    expect(bad.error).toBe(true);
+    expect(bad.body.protocol_error ?? bad.body.error).toBeTruthy();
   });
 
   it('imports media idempotently, lists it and prepares renditions', async () => {

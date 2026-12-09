@@ -52,6 +52,24 @@ export const PerPlatformSchema = z
       .describe(
         'Video only: "reel" (Facebook/Instagram Reels) or "feed" (a regular video post). Default: the platform default from get_platform_rules.',
       ),
+    privacy: z
+      .enum(['public', 'followers', 'friends', 'private', 'unlisted'])
+      .optional()
+      .describe(
+        'TikTok (required: TikTok forbids a default, so ask the brand once and reuse it): public, followers, friends or private. YouTube: public (default), unlisted or private.',
+      ),
+    interactions: z
+      .object({ comments: z.boolean(), duet: z.boolean(), stitch: z.boolean() })
+      .partial()
+      .strict()
+      .optional()
+      .describe('TikTok: which interactions to allow. All off unless turned on (TikTok rule).'),
+    call_to_action: z
+      .enum(['BOOK', 'ORDER', 'SHOP', 'LEARN_MORE', 'SIGN_UP', 'CALL'])
+      .optional()
+      .describe(
+        'Google Business Profile button. Needs `link` except CALL (uses the profile phone). Default with a link: LEARN_MORE.',
+      ),
   })
   .strict();
 
@@ -148,6 +166,9 @@ export interface TargetContentStored {
   alt_text?: string;
   /** Video format chosen for this platform ("feed" or "reel"). */
   format?: string;
+  privacy?: string;
+  interactions?: { comments?: boolean; duet?: boolean; stitch?: boolean };
+  call_to_action?: string;
   media_ids: string[];
 }
 
@@ -240,6 +261,9 @@ function contentFor(spec: PostSpec, platform: string, kitHashtags: string[]): Ta
   if (first) c.first_comment = first;
   if (alt) c.alt_text = alt;
   if (o.format) c.format = o.format;
+  if (o.privacy) c.privacy = o.privacy;
+  if (o.interactions) c.interactions = o.interactions;
+  if (o.call_to_action) c.call_to_action = o.call_to_action;
   return c;
 }
 

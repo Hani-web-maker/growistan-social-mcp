@@ -7,7 +7,7 @@
  * reading of the docs and is deliberately on the conservative side.
  */
 
-export const RULES_VERSION = '2026-12-08.2';
+export const RULES_VERSION = '2026-12-09.1';
 
 export interface Fact<T> {
   value: T;
@@ -85,7 +85,10 @@ export interface PlatformRules {
   first_comment: Fact<boolean>;
   links_clickable_in_caption: Fact<boolean>;
   link_advice?: string;
-  image: ImageRules;
+  /** `link` is published as a button (not in the text), so only URLs in the caption warn. */
+  link_button?: boolean;
+  /** Image rules; null = the platform publishes video only (YouTube, TikTok). */
+  image: ImageRules | null;
   /** `video_items`: whether a multi-media post may contain videos (else a video post has exactly one item). */
   carousel: { min: number; max: Fact<number>; video_items: Fact<boolean> };
   /** Video formats this platform publishes; null = no video. `default_format` is used unless the post picks one. */
@@ -115,6 +118,29 @@ const LI_VIDEOS =
   'https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/videos-api';
 
 const MB = 1024 * 1024;
+
+const GBP_POSTS =
+  'https://developers.google.com/my-business/reference/rest/v4/accounts.locations.localPosts';
+const GBP_PHOTOS = 'https://developers.google.com/my-business/content/upload-photos';
+const GBP_PHOTO_NOTE =
+  "the Upload media guide does not state photo limits; value from Google's Business Profile photo guidelines (JPG or PNG, 10 KB to 5 MB, at least 250 px)";
+const GBP_PREREQS = 'https://developers.google.com/my-business/content/prereqs';
+const YT_INSERT = 'https://developers.google.com/youtube/v3/docs/videos/insert';
+const YT_VIDEOS = 'https://developers.google.com/youtube/v3/docs/videos';
+const YT_QUOTA = 'https://developers.google.com/youtube/v3/determine_quota_cost';
+const YT_HELP =
+  "the API accepts any video/* file; YouTube's encoding help (support.google.com) was unreachable while building, so this is a conservative value our H.264/AAC transcode sits inside";
+const TT_POST = 'https://developers.tiktok.com/doc/content-posting-api-reference-direct-post';
+const TT_MEDIA = 'https://developers.tiktok.com/doc/content-posting-api-media-transfer-guide';
+const PIN_SPEC =
+  'https://github.com/pinterest/api-description/blob/main/v5/openapi.yaml (PinCreate, media)';
+const PIN_HELP =
+  "the API spec does not state media limits and Pinterest's help centre was not readable while building; value from Pinterest's published Pin specs, and our transcode sits inside it";
+const TH_OVERVIEW = 'https://developers.facebook.com/docs/threads/overview';
+const TH_POSTS = 'https://developers.facebook.com/docs/threads/posts';
+const TH_DELETE = 'https://developers.facebook.com/docs/threads/posts/delete-posts';
+const X_POSTS = 'https://docs.x.com/x-api/posts/create-post';
+const X_MEDIA = 'https://docs.x.com/x-api/media/introduction';
 const FB_HELP =
   "Meta's video spec help page (facebook.com/business/help/1197310377458076) is not publicly readable; this is Meta's published recommendation and our transcode (H.264/AAC MP4, ≤1920 px, 30 fps) sits inside it";
 const LI_ADS =
@@ -369,6 +395,358 @@ export const RULES: Record<string, PlatformRules> = {
       'Self-serve member tokens last about 60 days and cannot be refreshed: reconnect before expiry.',
     ],
   },
+  gbp: {
+    platform: 'gbp',
+    label: 'Google Business Profile',
+    caption_max: fact(
+      1_500,
+      GBP_POSTS,
+      'the LocalPost reference does not state a summary length; 1,500 is the limit the Business Profile editor enforces',
+    ),
+    media_required: false,
+    first_comment: fact(false, GBP_POSTS, true),
+    links_clickable_in_caption: fact(
+      false,
+      GBP_POSTS,
+      'the reference does not say; links in the summary are shown as plain text, so we steer links to the call-to-action button',
+    ),
+    link_advice:
+      'Put the link in `link`, not the text: it becomes the post button (per_platform.gbp.call_to_action, default LEARN_MORE).',
+    link_button: true,
+    image: {
+      accepted_mimes: fact(['image/jpeg', 'image/png'], GBP_PHOTOS, GBP_PHOTO_NOTE),
+      output_mime: 'image/jpeg',
+      max_bytes: fact(5 * MB, GBP_PHOTOS, GBP_PHOTO_NOTE),
+      min_width: fact(250, GBP_PHOTOS, GBP_PHOTO_NOTE),
+      max_width: fact(
+        4096,
+        GBP_PHOTOS,
+        'no maximum stated (720x720 is recommended); 4096 keeps files well under 5 MB',
+      ),
+    },
+    carousel: {
+      min: 2,
+      max: fact(
+        1,
+        GBP_POSTS,
+        'media is a list, but Business Profile shows one photo per update; we post one',
+      ),
+      video_items: fact(false, GBP_POSTS, true),
+    },
+    video: null,
+    rate_limits: [
+      {
+        what: 'API requests per project once Basic API Access is approved',
+        limit: fact(300, GBP_PREREQS, true),
+        window: '1 min',
+      },
+    ],
+    notes: [
+      'Needs Basic API Access for the Google Cloud project (0 QPM until approved) and a profile verified for 60+ days with a website.',
+      'Posts are "What\'s new" updates (topicType STANDARD). The API reports no per-post metrics.',
+      'Only photos are posted (media sourceUrl); video is not supported here.',
+    ],
+  },
+  youtube: {
+    platform: 'youtube',
+    label: 'YouTube channel',
+    caption_max: fact(5_000, YT_VIDEOS, true),
+    media_required: true,
+    first_comment: fact(
+      false,
+      YT_VIDEOS,
+      'comment posting is not implemented (needs another scope)',
+    ),
+    links_clickable_in_caption: fact(
+      true,
+      YT_VIDEOS,
+      'not stated; URLs in descriptions are linked by YouTube',
+    ),
+    image: null,
+    carousel: { min: 2, max: fact(1, YT_INSERT, true), video_items: fact(false, YT_INSERT, true) },
+    video: {
+      default_format: 'video',
+      formats: {
+        video: {
+          format: 'video',
+          label: 'YouTube video (vertical ≤3 min shows as a Short)',
+          containers: fact(['mp4', 'mov'], YT_INSERT, YT_HELP),
+          video_codecs: fact(['h264'], YT_INSERT, YT_HELP),
+          audio_codecs: fact(['aac'], YT_INSERT, YT_HELP),
+          min_duration_s: fact(1, YT_INSERT, YT_HELP),
+          max_duration_s: fact(
+            15 * 60,
+            YT_INSERT,
+            'not stated in the API docs; channels that are not phone-verified are limited to 15 minutes, so we use that',
+          ),
+          max_bytes: fact(256 * 1024 * MB, YT_INSERT, true),
+          min_fps: fact(1, YT_INSERT, YT_HELP),
+          max_fps: fact(60, YT_INSERT, YT_HELP),
+          min_ratio: fact(9 / 16, YT_INSERT, YT_HELP),
+          max_ratio: fact(16 / 9, YT_INSERT, YT_HELP),
+          recommended_ratio: 16 / 9,
+          max_long_side: fact(3840, YT_INSERT, YT_HELP),
+          max_bitrate_kbps: fact(68_000, YT_INSERT, YT_HELP),
+          audio_sample_rate: fact(48_000, YT_INSERT, YT_HELP),
+          audio_bitrate_kbps: fact(384, YT_INSERT, YT_HELP),
+          cover: fact(
+            false,
+            YT_INSERT,
+            'custom thumbnails need a verified channel; not implemented',
+          ),
+        },
+      },
+    },
+    rate_limits: [
+      {
+        what: 'uploads per Google Cloud project',
+        limit: fact(100, YT_QUOTA, true),
+        window: '24 h',
+      },
+    ],
+    notes: [
+      'The title is the first line of the caption (≤100 characters); the rest is the description. YouTube refuses < and > in both, so we remove them.',
+      'Privacy: per_platform.youtube.privacy = public (default), unlisted or private.',
+      'Vertical videos get a /shorts/ link; YouTube decides what is shown as a Short.',
+    ],
+  },
+  tiktok: {
+    platform: 'tiktok',
+    label: 'TikTok',
+    caption_max: fact(2_200, TT_POST, true),
+    media_required: true,
+    first_comment: fact(false, TT_POST, true),
+    links_clickable_in_caption: fact(
+      false,
+      TT_POST,
+      'not stated; TikTok captions do not link URLs',
+    ),
+    link_advice: 'Put the link in the TikTok bio; captions do not link.',
+    image: null,
+    carousel: { min: 2, max: fact(1, TT_POST, true), video_items: fact(false, TT_POST, true) },
+    video: {
+      default_format: 'video',
+      formats: {
+        video: {
+          format: 'video',
+          label: 'TikTok video',
+          containers: fact(['mp4', 'webm', 'mov'], TT_MEDIA, true),
+          video_codecs: fact(['h264', 'hevc', 'vp8', 'vp9'], TT_MEDIA, true),
+          audio_codecs: fact(['aac'], TT_MEDIA, 'not stated; AAC is what our transcode produces'),
+          min_duration_s: fact(1, TT_MEDIA, 'no minimum stated'),
+          max_duration_s: fact(180, TT_MEDIA, true),
+          max_bytes: fact(4 * 1024 * MB, TT_MEDIA, true),
+          min_fps: fact(23, TT_MEDIA, true),
+          max_fps: fact(60, TT_MEDIA, true),
+          min_ratio: fact(
+            9 / 16,
+            TT_MEDIA,
+            'no ratio stated; TikTok is a 9:16 feed, so other shapes are cropped',
+          ),
+          max_ratio: fact(
+            9 / 16,
+            TT_MEDIA,
+            'no ratio stated; TikTok is a 9:16 feed, so other shapes are cropped',
+          ),
+          recommended_ratio: 9 / 16,
+          max_long_side: fact(4096, TT_MEDIA, true),
+          min_short_side: fact(360, TT_MEDIA, true),
+          max_bitrate_kbps: fact(20_000, TT_MEDIA, 'not stated; conservative'),
+          audio_sample_rate: fact(44_100, TT_MEDIA, 'not stated; standard'),
+          audio_bitrate_kbps: fact(128, TT_MEDIA, 'not stated; standard'),
+          cover: fact(false, TT_POST, 'TikTok takes a frame timestamp, not an image'),
+        },
+      },
+    },
+    rate_limits: [
+      { what: 'post init requests per user token', limit: fact(6, TT_POST, true), window: '1 min' },
+      {
+        what: 'creators who can post through an unaudited app',
+        limit: fact(5, TT_POST, true),
+        window: '24 h',
+      },
+    ],
+    notes: [
+      'per_platform.tiktok.privacy is required (public, followers, friends or private): TikTok forbids a default. Until the app passes audit every post is private (SELF_ONLY).',
+      'Comments, duets and stitches are off unless per_platform.tiktok.interactions turns them on.',
+      "The creator's own maximum duration (creator_info) is checked before upload. TikTok has no delete API.",
+    ],
+  },
+  pinterest: {
+    platform: 'pinterest',
+    label: 'Pinterest board',
+    caption_max: fact(800, PIN_SPEC, true),
+    media_required: true,
+    first_comment: fact(false, PIN_SPEC, true),
+    links_clickable_in_caption: fact(true, PIN_SPEC, true),
+    link_advice: 'Set link: it becomes the Pin destination (≤2048 characters).',
+    image: {
+      accepted_mimes: fact(['image/jpeg', 'image/png'], PIN_SPEC, PIN_HELP),
+      output_mime: 'image/jpeg',
+      max_bytes: fact(20 * MB, PIN_SPEC, PIN_HELP),
+      max_width: fact(4096, PIN_SPEC, PIN_HELP),
+    },
+    carousel: { min: 2, max: fact(5, PIN_SPEC, true), video_items: fact(false, PIN_SPEC, true) },
+    video: {
+      default_format: 'video',
+      formats: {
+        video: {
+          format: 'video',
+          label: 'Pinterest video Pin',
+          containers: fact(['mp4', 'mov'], PIN_SPEC, PIN_HELP),
+          video_codecs: fact(['h264'], PIN_SPEC, PIN_HELP),
+          audio_codecs: fact(['aac'], PIN_SPEC, PIN_HELP),
+          min_duration_s: fact(4, PIN_SPEC, PIN_HELP),
+          max_duration_s: fact(15 * 60, PIN_SPEC, PIN_HELP),
+          max_bytes: fact(2 * 1024 * MB, PIN_SPEC, PIN_HELP),
+          min_fps: fact(23, PIN_SPEC, PIN_HELP),
+          max_fps: fact(60, PIN_SPEC, PIN_HELP),
+          min_ratio: fact(1 / 2, PIN_SPEC, PIN_HELP),
+          max_ratio: fact(1.91, PIN_SPEC, PIN_HELP),
+          recommended_ratio: 9 / 16,
+          max_long_side: fact(1920, PIN_SPEC, PIN_HELP),
+          max_bitrate_kbps: fact(20_000, PIN_SPEC, PIN_HELP),
+          audio_sample_rate: fact(48_000, PIN_SPEC, PIN_HELP),
+          audio_bitrate_kbps: fact(128, PIN_SPEC, PIN_HELP),
+          cover: fact(true, PIN_SPEC, true),
+        },
+      },
+    },
+    rate_limits: [],
+    notes: [
+      'The Pin title is the first line of the caption (≤100 characters); the description is the caption (≤800).',
+      'Until Standard access is approved, Pins go to the Pinterest sandbox (api-sandbox.pinterest.com) and are not public; analytics are not available there.',
+      'Each connected "account" is one board.',
+    ],
+  },
+  threads: {
+    platform: 'threads',
+    label: 'Threads profile',
+    caption_max: fact(500, TH_OVERVIEW, true),
+    media_required: false,
+    first_comment: fact(false, TH_POSTS, 'reply posting is not implemented'),
+    links_clickable_in_caption: fact(true, TH_POSTS, 'not stated; Threads links URLs in post text'),
+    image: {
+      accepted_mimes: fact(['image/jpeg', 'image/png'], TH_OVERVIEW, true),
+      output_mime: 'image/jpeg',
+      max_bytes: fact(8 * MB, TH_OVERVIEW, true),
+      min_ratio: fact(0.1, TH_OVERVIEW, true),
+      max_ratio: fact(10, TH_OVERVIEW, true),
+      min_width: fact(320, TH_OVERVIEW, true),
+      max_width: fact(
+        1440,
+        TH_OVERVIEW,
+        'wider images are scaled down by Threads (stated above 4096); 1440 keeps files small',
+      ),
+    },
+    carousel: {
+      min: 2,
+      max: fact(20, TH_OVERVIEW, true),
+      video_items: fact(true, TH_OVERVIEW, true),
+    },
+    video: {
+      default_format: 'feed',
+      formats: {
+        feed: {
+          format: 'feed',
+          label: 'Threads video',
+          containers: fact(['mp4', 'mov'], TH_OVERVIEW, true),
+          video_codecs: fact(['h264', 'hevc'], TH_OVERVIEW, true),
+          audio_codecs: fact(['aac'], TH_OVERVIEW, true),
+          min_duration_s: fact(1, TH_OVERVIEW, 'no minimum stated'),
+          max_duration_s: fact(300, TH_OVERVIEW, true),
+          max_bytes: fact(1024 * MB, TH_OVERVIEW, true),
+          min_fps: fact(23, TH_OVERVIEW, true),
+          max_fps: fact(60, TH_OVERVIEW, true),
+          min_ratio: fact(0.01, TH_OVERVIEW, true),
+          max_ratio: fact(10, TH_OVERVIEW, true),
+          recommended_ratio: 9 / 16,
+          max_long_side: fact(
+            1920,
+            TH_OVERVIEW,
+            'the page limits width to 1920 columns; we cap the long side, which is stricter',
+          ),
+          max_bitrate_kbps: fact(25_000, TH_OVERVIEW, 'not stated; conservative'),
+          audio_sample_rate: fact(48_000, TH_OVERVIEW, 'not stated; standard'),
+          audio_bitrate_kbps: fact(128, TH_OVERVIEW, 'not stated; standard'),
+          cover: fact(false, TH_POSTS, true),
+        },
+      },
+    },
+    rate_limits: [
+      {
+        what: 'posts per Threads profile',
+        limit: fact(250, TH_OVERVIEW, true),
+        window: 'rolling 24 h',
+      },
+      {
+        what: 'deletes per Threads profile',
+        limit: fact(100, TH_DELETE, true),
+        window: 'rolling 24 h',
+      },
+    ],
+    notes: [
+      'Until App Review grants threads_content_publish, only profiles added as Threads testers can publish.',
+      'Carousels may mix images and videos (2–20 items).',
+    ],
+  },
+  x: {
+    platform: 'x',
+    label: 'X (Twitter)',
+    caption_max: fact(280, X_POSTS, true),
+    media_required: false,
+    first_comment: fact(false, X_POSTS, 'reply threads are not implemented'),
+    links_clickable_in_caption: fact(true, X_POSTS, true),
+    image: {
+      accepted_mimes: fact(['image/jpeg', 'image/png', 'image/webp'], X_MEDIA, true),
+      output_mime: 'image/jpeg',
+      max_bytes: fact(5 * MB, X_MEDIA, true),
+      max_width: fact(4096, X_MEDIA, 'no maximum stated; 4096 keeps files under 5 MB'),
+    },
+    carousel: {
+      min: 2,
+      max: fact(
+        4,
+        X_MEDIA,
+        'newer pages mention more photos; four is the long-standing limit and works on every plan',
+      ),
+      video_items: fact(false, X_MEDIA, true),
+    },
+    video: {
+      default_format: 'feed',
+      formats: {
+        feed: {
+          format: 'feed',
+          label: 'X video',
+          containers: fact(['mp4'], X_MEDIA, true),
+          video_codecs: fact(['h264'], X_MEDIA, true),
+          audio_codecs: fact(['aac'], X_MEDIA, true),
+          min_duration_s: fact(0.5, X_MEDIA, true),
+          max_duration_s: fact(
+            140,
+            X_MEDIA,
+            'uploads may be up to 20 minutes, but posts from accounts without a paid subscription are limited to 140 s; we use 140 s',
+          ),
+          max_bytes: fact(512 * MB, X_MEDIA, true),
+          min_fps: fact(1, X_MEDIA, 'no minimum stated'),
+          max_fps: fact(60, X_MEDIA, 'not stated; conservative'),
+          min_ratio: fact(1 / 3, X_MEDIA, 'not stated; conservative'),
+          max_ratio: fact(3, X_MEDIA, 'not stated; conservative'),
+          recommended_ratio: 16 / 9,
+          max_long_side: fact(1920, X_MEDIA, 'not stated; conservative'),
+          max_bitrate_kbps: fact(25_000, X_MEDIA, 'not stated; conservative'),
+          audio_sample_rate: fact(48_000, X_MEDIA, 'not stated; standard'),
+          audio_bitrate_kbps: fact(128, X_MEDIA, 'not stated; standard'),
+          cover: fact(false, X_MEDIA, true),
+        },
+      },
+    },
+    rate_limits: [],
+    notes: [
+      'Off unless X_ENABLED=true (X API access is paid). Write limits depend on the X plan; a 429 is retried after x-rate-limit-reset.',
+      'X counts every link as 23 characters and some characters (for example CJK and emoji) as 2, so keep X captions well under 280 when they hold links; X refuses an over-long post and the target fails with its message.',
+    ],
+  },
   mock: {
     platform: 'mock',
     label: 'Mock (testing only)',
@@ -419,6 +797,28 @@ export const RULES: Record<string, PlatformRules> = {
   },
 };
 
+RULES['linkedin_org'] = {
+  ...RULES['linkedin']!,
+  platform: 'linkedin_org',
+  label: 'LinkedIn Page (organization)',
+  rate_limits: [
+    {
+      what: 'API calls per app while on the Community Management Development tier',
+      limit: fact(
+        500,
+        'https://learn.microsoft.com/en-us/linkedin/marketing/increasing-access',
+        true,
+      ),
+      window: '24 h',
+    },
+  ],
+  notes: [
+    'Posts as the Page (organization URN); the person who connects must be a Page ADMINISTRATOR or CONTENT_ADMINISTRATOR.',
+    'Needs the Community Management API product on its own LinkedIn app (LINKEDIN_ORG_CLIENT_ID). Share statistics need the ADMINISTRATOR role.',
+    'Commentary uses LinkedIn "little text": reserved characters are escaped automatically.',
+  ],
+};
+
 const round = (n: number) => Math.round(n * 1000) / 1000;
 
 /** The video rules for a platform and (optional) format; throws for unknown formats. */
@@ -450,12 +850,16 @@ export function compactRules(platform: string): Record<string, unknown> {
     media_required: r.media_required,
     first_comment: r.first_comment.value,
     links_clickable: r.links_clickable_in_caption.value,
-    image: {
-      output: r.image.output_mime,
-      max_bytes: r.image.max_bytes.value,
-      ratio: r.image.min_ratio ? [r.image.min_ratio.value, r.image.max_ratio?.value] : undefined,
-      max_width: r.image.max_width.value,
-    },
+    image: r.image
+      ? {
+          output: r.image.output_mime,
+          max_bytes: r.image.max_bytes.value,
+          ratio: r.image.min_ratio
+            ? [r.image.min_ratio.value, r.image.max_ratio?.value]
+            : undefined,
+          max_width: r.image.max_width.value,
+        }
+      : null,
     carousel_max: r.carousel.max.value,
     video: r.video
       ? Object.fromEntries(

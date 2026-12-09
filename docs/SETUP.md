@@ -39,6 +39,8 @@ chat, GitHub or email.
 4. **Credentials → Create OAuth client ID → Web application**. Authorized redirect URIs:
    - `https://social.growistan.com/auth/google/callback`
    - `https://social.growistan.com/connect/google/callback`
+   - `https://social.growistan.com/connect/oauth/gbp/callback` (Business Profile)
+   - `https://social.growistan.com/connect/oauth/youtube/callback` (YouTube)
 5. Client ID aur secret `.env` mein: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
 
 ## 3. Meta (Facebook Page + Instagram)
@@ -55,6 +57,23 @@ Pages (GitHub issue "Meta App Review").
 3. **Auth → Authorized redirect URLs**: `https://social.growistan.com/connect/linkedin/callback`.
 4. `.env`: `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`. Member tokens ~60 din chalte hain;
    phir reconnect / tokens last ~60 days, then reconnect (list_accounts warns ahead).
+
+## 4b. Baqi platforms / Other platforms (optional, add any time)
+
+LinkedIn company pages, Google Business Profile, YouTube, TikTok, Pinterest, Threads aur X
+ke liye har platform ka app banayein; step-by-step checklist
+[ACTIONS-FOR-HANZALA.md](ACTIONS-FOR-HANZALA.md) section 1 mein hai. /
+Each of these needs its own app; the step-by-step checklist is in section 1 of
+[ACTIONS-FOR-HANZALA.md](ACTIONS-FOR-HANZALA.md).
+
+- Redirect URI har platform ke liye / for every one:
+  `https://social.growistan.com/connect/oauth/<platform>/callback`
+  (`linkedin_org`, `gbp`, `youtube`, `tiktok`, `pinterest`, `threads`, `x`).
+- Credentials aur flags `.env` mein (`.env.example` dekhein) / credentials and flags go in
+  `.env` (see `.env.example`); then `./deploy/update.sh`.
+- Approval se pehle bhi connect link aur drafts chalte hain jahan platform allow kare /
+  before approval, connect links and drafts work wherever the platform's own limits allow
+  (`get_platform_rules` shows `access` per platform).
 
 ## 5. Install (one command)
 

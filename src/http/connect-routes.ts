@@ -1,5 +1,5 @@
 import express, { type Router } from 'express';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { Deps } from '../context.js';
 import { tx } from '../db/pool.js';
 import { audit, one } from '../db/repo.js';
@@ -8,7 +8,8 @@ import { LINK_PRINCIPAL } from './approve-routes.js';
 import { DRIVE_SCOPES, GoogleClient } from '../connect/google.js';
 import { LinkedInConnect, MetaConnect, type MetaPage } from '../connect/platforms.js';
 import { sha256Hex } from '../lib/crypto.js';
-import { upsertAccount } from '../services/accounts.js';
+import type { Connectable, TokenSet } from '../connect/oauth.js';
+import { providersFor, upsertAccount } from '../services/accounts.js';
 import { esc, page, putState, takeState } from './web.js';
 
 interface LinkRow {
@@ -42,6 +43,57 @@ export function connectRoutes(deps: Deps): Router {
     linkedin: `${base}/connect/linkedin/callback`,
     google_drive: `${base}/connect/google/callback`,
   };
+
+  /** Redirect URI registered in each platform's app: /connect/oauth/<platform>/callback. */
+  const oauthCallback = (platform: string) => `${base}/connect/oauth/${platform}/callback`;
+
+  /** Store the chosen accounts of one sign-in; they share the grant (refreshed together). */
+  async function connectAccounts(
+    st: ConnectState,
+    platform: string,
+    label: string,
+    tokens: TokenSet,
+    chosen: Connectable[],
+  ): Promise<boolean> {
+    const grant = randomUUID();
+    return inLinkScope(st, () =>
+      tx(deps.db, async (c) => {
+        if (!(await consumeLink(c, st.link_id))) return false;
+        for (const a of chosen) {
+          await upsertAccount(c, deps, {
+            brandId: st.brand_id,
+            platform,
+            remoteId: a.remoteId,
+            displayName: a.displayName,
+            username: a.username ?? null,
+            token: tokens.accessToken,
+            tokenExpiresAt: tokens.expiresAt,
+            refreshToken: tokens.refreshToken ?? null,
+            refreshExpiresAt: tokens.refreshExpiresAt ?? null,
+            scopes: tokens.scopes ?? [],
+            meta: { ...a.meta, grant },
+          });
+        }
+        await audit(c, {
+          brandId: st.brand_id,
+          actor: SYSTEM,
+          action: 'account.connect',
+          target: platform,
+          result: 'ok',
+          detail: { connected: chosen.map((a) => `${label}: ${a.displayName}`) },
+        });
+        return true;
+      }),
+    );
+  }
+
+  const connectedPage = (res: express.Response, label: string, chosen: Connectable[]) =>
+    page(
+      res,
+      200,
+      'Connected',
+      `<h1>${esc(label)} connected</h1><ul>${chosen.map((a) => `<li>${esc(a.label)}</li>`).join('')}</ul><p class="muted">You can close this page.</p>`,
+    );
 
   const meta = () =>
     new MetaConnect(
@@ -113,6 +165,21 @@ export function connectRoutes(deps: Deps): Router {
     if (link.platform === 'linkedin') {
       const state = await putState(deps, 'connect', { ...st });
       return res.redirect(302, linkedin().authUrl(state, cb.linkedin));
+    }
+    const provider = providersFor(deps).get(link.platform);
+    if (provider) {
+      const verifier = provider.pkce ? randomBytes(32).toString('base64url') : undefined;
+      const state = await putState(deps, 'connect', { ...st, ...(verifier ? { verifier } : {}) });
+      return res.redirect(
+        302,
+        provider.authUrl({
+          state,
+          redirectUri: oauthCallback(link.platform),
+          ...(verifier
+            ? { codeChallenge: createHash('sha256').update(verifier).digest('base64url') }
+            : {}),
+        }),
+      );
     }
     const verifier = randomBytes(32).toString('base64url');
     const state = await putState(deps, 'connect', { ...st, verifier });
@@ -279,6 +346,94 @@ export function connectRoutes(deps: Deps): Router {
       deps.log.error({ err }, 'linkedin connect failed');
       return failErr(res, err);
     }
+  });
+
+  r.get('/connect/oauth/:platform/callback', async (req, res) => {
+    const provider = providersFor(deps).get(req.params.platform);
+    const st = await takeState<ConnectState>(deps, 'connect', req.query.state);
+    if (!provider || !st || st.platform !== provider.platform)
+      return fail(res, 'This sign-in expired. Open the link again.');
+    if (typeof req.query.code !== 'string')
+      return fail(
+        res,
+        `${provider.label} did not grant access (${String(req.query.error_description ?? req.query.error ?? 'cancelled').slice(0, 200)}).`,
+      );
+    try {
+      const tokens = await provider.exchange(
+        req.query.code,
+        oauthCallback(provider.platform),
+        st.verifier,
+      );
+      const found = await provider.accounts(tokens);
+      if (found.length === 0)
+        return fail(
+          res,
+          `No ${provider.label} account was found for this login.`,
+          400,
+          provider.platform === 'gbp'
+            ? 'Sign in with a Google account that owns or manages the Business Profile.'
+            : provider.platform === 'linkedin_org'
+              ? 'Sign in as an admin or content admin of the company page.'
+              : provider.platform === 'youtube'
+                ? 'Sign in with the Google account of the YouTube channel (create the channel first).'
+                : 'Check you signed in with the right account.',
+        );
+      if (found.length === 1) {
+        const ok = await connectAccounts(st, provider.platform, provider.label, tokens, found);
+        if (!ok) return fail(res, 'This link has expired or was already used.', 410);
+        return connectedPage(res, provider.label, found);
+      }
+      const sel = await putState(deps, 'oauth_select', {
+        ...st,
+        sealed: deps.enc.encrypt(JSON.stringify({ tokens, found }), `oauth_select:${st.link_id}`),
+      });
+      const items = found
+        .map(
+          (a, i) =>
+            `<label><input type="checkbox" name="pick" value="${i}"${i === 0 ? ' checked' : ''}> ${esc(a.label)}</label>`,
+        )
+        .join('');
+      return page(
+        res,
+        200,
+        `Choose ${provider.label} accounts`,
+        `<h1>Connect ${esc(provider.label)}</h1><p>Choose what to connect.</p>
+        <form method="post" action="/connect/oauth/select"><input type="hidden" name="state" value="${esc(sel)}">${items}<p><button class="ok">Connect</button></p></form>`,
+      );
+    } catch (err) {
+      deps.log.error({ err, platform: provider.platform }, 'connect failed');
+      return failErr(res, err);
+    }
+  });
+
+  r.post('/connect/oauth/select', async (req, res) => {
+    const st = await takeState<ConnectState & { sealed: string }>(
+      deps,
+      'oauth_select',
+      req.body?.state,
+    );
+    const provider = st ? providersFor(deps).get(st.platform) : undefined;
+    if (!st || !provider) return fail(res, 'This step expired. Open the link again.');
+    const { tokens, found } = JSON.parse(
+      deps.enc.decrypt(st.sealed, `oauth_select:${st.link_id}`),
+    ) as {
+      tokens: TokenSet & { expiresAt: string | null; refreshExpiresAt?: string | null };
+      found: Connectable[];
+    };
+    const chosen = ([] as string[])
+      .concat(req.body?.pick ?? [])
+      .map(Number)
+      .filter((i) => Number.isInteger(i) && found[i])
+      .map((i) => found[i]!);
+    if (chosen.length === 0) return fail(res, 'Nothing was selected.');
+    const revived: TokenSet = {
+      ...tokens,
+      expiresAt: tokens.expiresAt ? new Date(tokens.expiresAt) : null,
+      ...(tokens.refreshExpiresAt ? { refreshExpiresAt: new Date(tokens.refreshExpiresAt) } : {}),
+    };
+    const ok = await connectAccounts(st, provider.platform, provider.label, revived, chosen);
+    if (!ok) return fail(res, 'This link has expired or was already used.', 410);
+    return connectedPage(res, provider.label, chosen);
   });
 
   r.get('/connect/google/callback', async (req, res) => {

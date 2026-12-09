@@ -21,6 +21,7 @@ import { getPostMetrics } from '../services/metrics.js';
 import { formatLocal } from '../lib/time.js';
 import { PolicyPatchSchema } from '../policy/schema.js';
 import { platformAccess } from '../rules/access.js';
+import { CONNECT_PLATFORMS, PUBLISH_PLATFORMS } from '../domain.js';
 import { compactRules, RULES, RULES_VERSION } from '../rules/platforms.js';
 import { TEMPLATE_HELP } from '../studio/templates.js';
 import { createConnectLink, listAccountsView } from '../services/accounts.js';
@@ -208,10 +209,10 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
 
   tool(
     'get_connect_link',
-    'One-time URL (valid 24 h) for a human to connect an account: platform "facebook" (Pages + their linked Instagram), "instagram" (same as facebook), "linkedin" (personal profile) or "google_drive" (read-only Drive for media import). Give the link to the account owner; you cannot open it yourself.',
+    'One-time URL (valid 24 h) for a human to connect an account: platform "facebook" (Pages + their linked Instagram), "instagram" (same as facebook), "linkedin" (personal profile), "linkedin_org" (LinkedIn company pages), "gbp" (Google Business Profile locations), "youtube", "tiktok", "pinterest" (boards), "threads", "x", or "google_drive" (read-only Drive for media import). When the sign-in finds several pages, locations or boards, the owner ticks which ones. Give the link to the account owner; you cannot open it yourself.',
     z.object({
       brand: brandArg,
-      platform: z.enum(['facebook', 'instagram', 'linkedin', 'google_drive']),
+      platform: z.enum(['instagram', ...CONNECT_PLATFORMS]),
     }),
     {},
     (a) => createConnectLink(deps, caller, a.brand, a.platform),
@@ -255,10 +256,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     z.object({
       brand: brandArg,
       media_id: z.string().uuid(),
-      platforms: z
-        .array(z.enum(['facebook', 'instagram', 'linkedin']))
-        .min(1)
-        .max(3),
+      platforms: z.array(z.enum(PUBLISH_PLATFORMS)).min(1).max(PUBLISH_PLATFORMS.length),
       format: z
         .enum(['feed', 'reel'])
         .optional()

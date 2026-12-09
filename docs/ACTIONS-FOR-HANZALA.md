@@ -108,165 +108,168 @@ https://developers.facebook.com/docs/permissions
 
 ### 1.2 Threads API (issue #28)
 
+Threads has its own app ID and secret (separate from the Facebook app's).
 Sources: https://developers.facebook.com/docs/threads/get-started ,
-https://developers.facebook.com/docs/development/create-an-app/threads-use-case
+https://developers.facebook.com/docs/threads/get-started/get-access-tokens-and-permissions ,
+https://developers.facebook.com/docs/threads/posts/delete-posts
 
-- [ ] App Dashboard → Add use case **"Access the Threads API"** to the same Meta
-      app (or a separate one if Meta requires it — follow the screen).
-- [ ] Add permissions `threads_basic`, `threads_content_publish`,
-      `threads_manage_replies`, `threads_read_replies`, `threads_manage_insights`.
-- [ ] Add redirect URI `https://social.growistan.com/connect/threads/callback`.
-- [ ] Add the Growistan Threads account as a **Threads Tester** (App roles →
-      Roles → Threads testers), then accept the invite in the Threads app
-      (Settings → Account → Website permissions → Invites).
-- [ ] App Review for the five permissions above with a screencast of the
-      Threads flow (not Instagram). Business Verification from 1.1 is reused.
+- [ ] App Dashboard → **Create app** → use case **"Access the Threads API"** (Meta may
+      offer adding it to the existing app; either works).
+- [ ] Use case → Permissions: add `threads_basic`, `threads_content_publish`,
+      `threads_manage_insights`, `threads_delete`. These are the four the server asks for.
+- [ ] Use case → Settings: **Redirect callback URL**
+      `https://social.growistan.com/connect/oauth/threads/callback`; also fill the
+      uninstall and delete callback URLs with `https://social.growistan.com/legal/data-deletion`.
+- [ ] Copy the **Threads app ID** and **Threads app secret** (Use case → Settings) into
+      `.env` as `THREADS_APP_ID` and `THREADS_APP_SECRET`. `./deploy/update.sh`.
+- [ ] App roles → Roles → **Threads testers**: add the Growistan Threads profile and each
+      client profile you want to try before review; accept the invite in the Threads app
+      (Settings → Account → Website permissions → Invites). The default
+      `THREADS_APP_REVIEW=development` lets testers connect and post.
+- [ ] App Review for the four permissions with a screencast of the connect link, a post
+      made through Claude, and deleting it. Business Verification from 1.1 is reused.
 - [ ] When approved: `THREADS_APP_REVIEW=approved`.
 
 ### 1.3 Google Business Profile API (issue #3)
 
-Default quota is **0 QPM** until Google approves the project; 300 QPM means approved.
-Sources: https://developers.google.com/my-business/content/prereqs ,
-https://developers.google.com/my-business/content/faq ,
-https://developers.google.com/my-business/content/limits
+Google allows **0 requests per minute** until it approves the Cloud project; 300 QPM
+means approved. Sources: https://developers.google.com/my-business/content/prereqs ,
+https://developers.google.com/my-business/content/basic-setup
 
-- [ ] Use the same Google Cloud project as section 0.
-- [ ] Make sure the business has a **verified** Google Business Profile
-      and that `growistanventure@gmail.com` is an Owner or Manager on it.
-      (Some developers report a 60-day-verified requirement; Google's docs do
-      not state it — marked unverifiable.)
-- [ ] Open the **GBP API contact form**:
-      https://support.google.com/business/contact/api_default →
-      choose **"Application for Basic API Access"**. Fill in: company name
-      Growistan Ventures, website, the Cloud **project number** (Console →
-      Dashboard → Project info), the contact email that owns the project, use
-      case: "Agency tool that publishes posts, uploads photos, replies to
-      reviews and reads insights for locations our clients have granted us
-      Manager access to."
-- [ ] Wait (Google says up to 14 days). Check Console → APIs & Services →
-      **My Business Account Management API → Quotas**: 300 QPM = approved.
-- [ ] Enable these APIs in the project: My Business Account Management API,
-      My Business Business Information API, My Business Verifications API,
-      Business Profile Performance API, My Business Notifications API,
-      My Business Q&A API, My Business Place Actions API, Google My Business API
-      (v4, for local posts, reviews and media).
-- [ ] Add redirect URI `https://social.growistan.com/connect/gbp/callback` to the
-      OAuth client, and scope `https://www.googleapis.com/auth/business.manage`
-      to the consent screen.
-- [ ] When approved: `GBP_API_ACCESS=approved`.
+- [ ] Use the same Google Cloud project as section 0 (the server reuses
+      `GOOGLE_CLIENT_ID/SECRET`).
+- [ ] The business needs a **verified** Business Profile, active for 60+ days, with a
+      website (Google's prerequisites page), and `growistanventure@gmail.com` as an Owner
+      or Manager on it.
+- [ ] Open the **GBP API contact form** https://support.google.com/business/contact/api_default
+      → **"Application for Basic API Access"**: company Growistan Ventures, website, the
+      Cloud **project number** (Console → Dashboard → Project info), the contact email that
+      owns the project, use case "Agency tool that publishes updates (What's new posts) for
+      locations our clients have made us Manager of".
+- [ ] Wait for Google's answer. Check Console → APIs & Services → **My Business Account
+      Management API → Quotas**: 300 QPM = approved.
+- [ ] Enable in the project: **My Business Account Management API**, **My Business Business
+      Information API**, **Google My Business API** (v4: local posts).
+- [ ] OAuth client (section 0) → add redirect URI
+      `https://social.growistan.com/connect/oauth/gbp/callback`; consent screen → add scope
+      `https://www.googleapis.com/auth/business.manage`.
+- [ ] When approved: `GBP_API_ACCESS=approved` (`development` lets you test the connect
+      flow before approval; posting needs the quota).
 
-### 1.4 YouTube Data API — audit and quota (issue #5)
+### 1.4 YouTube Data API — quota and audit (issue #5)
 
-Default quota 10,000 units/day; one upload costs 1,600 units (so ~6 uploads/day
-before an extension). Videos uploaded by **unverified** API projects created
-after 28 July 2020 are locked **private** until the project passes an audit.
-Sources: https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits ,
-https://developers.google.com/youtube/v3/docs/videos/insert ,
-https://support.google.com/youtube/contact/yt_api_form
+Uploads have their own default quota: **100 uploads a day per project**; other calls share
+10,000 units a day. The 2026 `videos` reference says videos uploaded from unverified API
+projects are **not** restricted to private any more, so uploads are public (or what
+`per_platform.youtube.privacy` says) from day one.
+Sources: https://developers.google.com/youtube/v3/docs/videos ,
+https://developers.google.com/youtube/v3/determine_quota_cost ,
+https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits
 
-- [ ] Same Google Cloud project: enable **YouTube Data API v3** and **YouTube
-      Analytics API**. Add scopes `youtube.upload`, `youtube`, `youtube.force-ssl`,
-      `yt-analytics.readonly` to the consent screen.
-- [ ] Add redirect URI `https://social.growistan.com/connect/youtube/callback`.
-- [ ] **OAuth app verification** (Console → OAuth consent screen → Publish app →
-      Prepare for verification): `youtube` scopes are _sensitive_; Google asks
-      for a demo video, privacy policy and domain verification in Search Console
-      for `growistan.com`.
-- [ ] **YouTube API Services audit**: fill the "Audit and Quota Extension Form"
-      https://support.google.com/youtube/contact/yt_api_form. Use case
-      "Account management — tools that help users upload videos and manage
-      metadata". Requested quota: 100,000 units/day (justify: N brands × uploads
-      per day × 1,600 + comments). Attach a screencast and the privacy policy.
-- [ ] When the audit passes: `YOUTUBE_AUDIT=approved` and
-      `YOUTUBE_DAILY_QUOTA=<granted units>`.
+- [ ] Same Google Cloud project: enable **YouTube Data API v3**. Consent screen → add scopes
+      `https://www.googleapis.com/auth/youtube.upload` and
+      `https://www.googleapis.com/auth/youtube.force-ssl` (reads the channel and statistics,
+      and deletes videos).
+- [ ] OAuth client → add redirect URI
+      `https://social.growistan.com/connect/oauth/youtube/callback`.
+- [ ] **OAuth app verification** (Console → OAuth consent screen → Publish app → Prepare for
+      verification): the YouTube scopes are _sensitive_; Google asks for a demo video, the
+      privacy policy and domain verification of `growistan.com` in Search Console. Until
+      verified, only test users listed on the consent screen can connect.
+- [ ] When more than 100 uploads a day are needed: **YouTube API Services audit and quota
+      extension** form https://support.google.com/youtube/contact/yt_api_form, use case
+      "tools that help users upload videos", with a screencast and the privacy policy.
+- [ ] `YOUTUBE_API_AUDIT` is `development` by default (works within the default quota). Set
+      `YOUTUBE_API_AUDIT=approved` once the audit passes.
 
 ### 1.5 TikTok — Login Kit + Content Posting API audit (issue #2)
 
-Unaudited clients: **private (SELF_ONLY) posts only**, max **5 users per 24 h**,
-and those accounts must be private when posting.
+Until the audit: every post is **private (SELF_ONLY)** and at most **5 accounts** can post
+in 24 h (the server forces private while `TIKTOK_AUDIT` is not `approved`).
 Sources: https://developers.tiktok.com/doc/content-posting-api-get-started ,
 https://developers.tiktok.com/doc/content-posting-api-reference-direct-post ,
 https://developers.tiktok.com/doc/content-sharing-guidelines
 
-- [ ] https://developers.tiktok.com → log in with the agency TikTok account →
-      Manage apps → Connect an app (Organization: Growistan Ventures).
-- [ ] App details: icon, name "Growistan Social", category Business, description,
-      Terms URL and Privacy URL on `growistan.com`, platform **Web** with
-      website `https://social.growistan.com`. Verify the domain/URL prefix
-      `https://media.growistan.com/` (needed for `PULL_FROM_URL`).
-- [ ] Add products **Login Kit** and **Content Posting API**; turn on
-      **Direct Post**. Scopes: `user.info.basic`, `video.publish`,
-      `video.upload`, `video.list`, `user.info.stats`.
-- [ ] Redirect URI `https://social.growistan.com/connect/tiktok/callback`.
-- [ ] Submit for **app review** (grants the scopes; screencast of connect + private post).
-- [ ] Then submit the **Content Posting API audit** (separate form, linked from
-      the Content Posting API product page). It asks for: expected daily active
-      creators, posts per day, a screencast showing that the UI shows the
-      creator's nickname, lets the user pick privacy from the options TikTok
-      returns (no default), shows interaction toggles, the music-usage
-      confirmation text, and the "may take a few minutes to appear" notice.
-      Our approval page and `publish_post` already do all of these.
+- [ ] https://developers.tiktok.com → Manage apps → **Connect an app** (organization
+      Growistan Ventures).
+- [ ] App details: icon, name "Growistan Social", category Business, description, Terms
+      `https://social.growistan.com/legal/terms`, Privacy
+      `https://social.growistan.com/legal/privacy`, platform **Web**, website
+      `https://social.growistan.com`. (Videos are uploaded as files, so no URL-prefix
+      verification is needed.)
+- [ ] Products: **Login Kit** and **Content Posting API** with **Direct Post** on. Scopes:
+      `user.info.basic`, `video.publish`, `video.upload`, `video.list`.
+- [ ] Login Kit → redirect URI `https://social.growistan.com/connect/oauth/tiktok/callback`.
+- [ ] Copy the **Client key** and **Client secret** into `.env` as `TIKTOK_CLIENT_KEY` and
+      `TIKTOK_CLIENT_SECRET`, then `TIKTOK_AUDIT=development` and `./deploy/update.sh`.
+- [ ] Submit for **app review**, then the **Content Posting API audit** (form linked from
+      the product page). For the screencast, show what the server really does:
+  - the brand chooses who can see each post (`per_platform.tiktok.privacy`; there is no
+    default, and the server checks it against the options TikTok returns for that creator);
+  - comments, duets and stitches stay off unless the brand turns them on;
+  - the creator's maximum video length is checked before upload;
+  - the approval page names the TikTok account, shows privacy and interactions, and shows
+    the Music Usage Confirmation and "may take a few minutes" notice;
+  - nothing is added to the brand's video by the server on the way to TikTok.
 - [ ] When the audit passes: `TIKTOK_AUDIT=approved`.
 
 ### 1.6 LinkedIn Community Management API — company pages (issue #4)
 
-Must be a **new** LinkedIn developer app with no other products. Development
-tier first (limited calls, max 12 months), then Standard tier with a screencast.
-If rejected you must create another new app.
+Must be a **new** LinkedIn developer app with no other products. Development tier first
+(500 calls per app and 100 per member a day), then Standard tier with a screencast.
 Sources: https://learn.microsoft.com/en-us/linkedin/marketing/community-management-app-review ,
 https://learn.microsoft.com/en-us/linkedin/marketing/increasing-access ,
 https://learn.microsoft.com/en-us/linkedin/marketing/community-management/community-management-overview
 
-- [ ] https://www.linkedin.com/developers/apps → **Create app** "Growistan Social
-      Pages", LinkedIn Page = the Growistan Ventures company page, privacy policy
-      URL, logo. Verify the app from the company page (Page admin approves the
-      verification link).
-- [ ] Products → request **Community Management API** → fill the Development
-      tier form: legal company name, website on a verified domain, business
-      email on that domain (not gmail), use case "Page management: publish
-      posts, read comments and analytics for organizations that granted us
-      admin access".
-- [ ] After Development tier is granted: Auth → redirect URI
-      `https://social.growistan.com/connect/linkedin-org/callback`; scopes
-      `r_organization_social`, `w_organization_social`, `rw_organization_admin`,
-      `r_organization_social_feed`, `w_organization_social_feed`. Put the new
-      client ID/secret in `.env` as `LINKEDIN_ORG_CLIENT_ID/SECRET`.
-- [ ] Use it on the Growistan page for a few days (Development tier).
-- [ ] Products → Community Management API → **Standard tier access request
-      form** + screencast of every core feature (connect, choose org, text/image/
-      video/document post, comments, analytics).
-- [ ] When Standard is granted: `LINKEDIN_CMA_TIER=standard`
-      (`development` is also accepted and enables low-volume live use).
+- [ ] https://www.linkedin.com/developers/apps → **Create app** "Growistan Social Pages",
+      LinkedIn Page = the Growistan Ventures company page, privacy policy URL, logo. Verify
+      the app from the company page (a Page admin approves the verification link).
+- [ ] Products → request **Community Management API** → Development tier form: legal company
+      name, website on a verified domain, business email on that domain (not gmail), use case
+      "Page management: publish posts and read post statistics for organizations that made
+      us an admin".
+- [ ] When Development tier is granted: Auth → redirect URL
+      `https://social.growistan.com/connect/oauth/linkedin_org/callback`. The server asks for
+      `rw_organization_admin`, `w_organization_social`, `r_organization_social`. Put the new
+      client ID/secret in `.env` as `LINKEDIN_ORG_CLIENT_ID` / `LINKEDIN_ORG_CLIENT_SECRET`,
+      `LINKEDIN_CMA_ACCESS=development`, `./deploy/update.sh`.
+- [ ] Use it on the Growistan page for a few days.
+- [ ] Products → Community Management API → **Standard tier access request** with a
+      screencast of connect, choosing the page, text/image/video posts and statistics.
+- [ ] When Standard is granted: `LINKEDIN_CMA_ACCESS=approved`.
 
 ### 1.7 Pinterest — Trial → Standard access (issue #29)
 
-Trial: pins visible only to you, 1,000 calls/day. Standard: public pins.
-Sources: https://developers.pinterest.com/docs/key-concepts/access-tiers/ ,
-https://developers.pinterest.com/docs/getting-started/set-up-app/
+Trial access writes to Pinterest's **sandbox** (`api-sandbox.pinterest.com`): pins are not
+on the public board and there are no analytics. Standard access posts for real.
+Source: https://github.com/pinterest/api-description (v5 OpenAPI: sandbox server, scopes)
 
 - [ ] Convert the Growistan Pinterest account to a **business account**.
-- [ ] https://developers.pinterest.com/apps → **Connect app** → fill the form
-      (company, website, privacy policy, use case "schedule pins for business
-      clients"). You get **Trial access** after review.
-- [ ] Redirect URI `https://social.growistan.com/connect/pinterest/callback`.
-      Scopes: `boards:read`, `boards:write`, `pins:read`, `pins:write`,
-      `user_accounts:read`.
-- [ ] Connect the Growistan account and create a test pin (Trial pins are private).
-- [ ] App → **Upgrade to Standard** → upload a video that shows the real
-      integration: the OAuth flow, picking a board, creating a pin via the API,
-      the pin appearing on Pinterest. No mock-ups.
-- [ ] When Standard is granted: `PINTEREST_ACCESS=standard`.
+- [ ] https://developers.pinterest.com/apps → **Connect app** → company, website, privacy
+      policy, use case "schedule pins for business clients". Trial access follows review.
+- [ ] Redirect URI `https://social.growistan.com/connect/oauth/pinterest/callback`. The
+      server asks for `boards:read`, `pins:read`, `pins:write`, `user_accounts:read`.
+- [ ] Copy the **App ID** and **App secret key** into `.env` as `PINTEREST_APP_ID` and
+      `PINTEREST_APP_SECRET`, `PINTEREST_ACCESS=development`, `./deploy/update.sh`.
+- [ ] Connect the Growistan account (pick boards) and post a test pin (it lands in the
+      sandbox).
+- [ ] App → **Upgrade to Standard** → video of the real integration: the connect link,
+      picking a board, Claude creating the pin, and the API reply. No mock-ups.
+- [ ] When Standard is granted: `PINTEREST_ACCESS=approved` (the server then uses
+      `api.pinterest.com` and turns on analytics).
 
 ### 1.8 X (optional — off by default, issue #14)
 
-Paid API. Only if a client pays for it.
+Paid API. Only if a client pays for it. The server keeps X posts to 280 characters and videos
+to 140 seconds, which every X account can post (longer needs a paid X subscription; see
+docs/VERIFY.md).
 Source: https://docs.x.com/x-api/getting-started/about-x-api
 
-- [ ] developer.x.com → sign up for a paid tier that allows posting and media upload.
-- [ ] Project + app → User authentication settings: OAuth 2.0, type "Web App",
-      callback `https://social.growistan.com/connect/x/callback`, scopes
+- [ ] developer.x.com → a paid plan that allows posting and media upload.
+- [ ] Project + app → User authentication settings: OAuth 2.0, type **Web App**, callback
+      `https://social.growistan.com/connect/oauth/x/callback`. The server asks for
       `tweet.read tweet.write users.read offline.access media.write`.
-- [ ] `.env`: `X_ENABLED=true`, `X_CLIENT_ID`, `X_CLIENT_SECRET`.
+- [ ] `.env`: `X_CLIENT_ID`, `X_CLIENT_SECRET`, `X_ENABLED=true`; `./deploy/update.sh`.
 
 ---
 
@@ -305,18 +308,36 @@ The server serves all three pages, so every review form can use these URLs:
 
 ## How a platform goes live (config only)
 
-Each approval flag above is read at start-up by `src/config.ts`. While a flag is
-not set, the platform's adapter is fully active in tests but every tool call that
-would reach the live API returns:
+Each approval flag above is read at start-up by `src/config.ts`: `pending`, `development` or
+`approved` (X: `X_ENABLED=true|false`). Until a platform's flag allows it, its adapter is
+fully built and tested with recorded API replies, and every tool call that would reach the
+live API returns:
 
 ```json
 {
   "error": "awaiting_api_approval",
-  "platform": "tiktok",
-  "issue": "https://github.com/Hani-web-maker/growistan-social-mcp/issues/2"
+  "message": "tiktok is waiting for the platform's API approval; nothing can be sent to it yet.",
+  "fix": "Save the post as a draft (when: {type:\"draft\"}) or remove tiktok. The approval checklist is https://github.com/Hani-web-maker/growistan-social-mcp/issues/2; once approved an admin sets TIKTOK_AUDIT=approved in the server .env.",
+  "details": {
+    "platform": "tiktok",
+    "issue": "https://github.com/Hani-web-maker/growistan-social-mcp/issues/2"
+  }
 }
 ```
 
-Setting the flag (plus that platform's client ID/secret) and running
-`./deploy/update.sh` is the whole switch. `test/integration/go-live.test.ts`
-proves this for every platform by flipping only the environment.
+(X while off: `"error": "platform_disabled"`, naming `X_ENABLED=true`.)
+
+| Platform            | Flag                  | Credentials                     | Default     |
+| ------------------- | --------------------- | ------------------------------- | ----------- |
+| Facebook, Instagram | `META_APP_REVIEW`     | `META_APP_ID/SECRET`            | development |
+| Threads             | `THREADS_APP_REVIEW`  | `THREADS_APP_ID/SECRET`         | development |
+| Business Profile    | `GBP_API_ACCESS`      | Google client (section 0)       | pending     |
+| YouTube             | `YOUTUBE_API_AUDIT`   | Google client (section 0)       | development |
+| TikTok              | `TIKTOK_AUDIT`        | `TIKTOK_CLIENT_KEY/SECRET`      | pending     |
+| LinkedIn Pages      | `LINKEDIN_CMA_ACCESS` | `LINKEDIN_ORG_CLIENT_ID/SECRET` | pending     |
+| Pinterest           | `PINTEREST_ACCESS`    | `PINTEREST_APP_ID/SECRET`       | pending     |
+| X                   | `X_ENABLED`           | `X_CLIENT_ID/SECRET`            | false       |
+
+Setting the flag (plus that platform's credentials) and running `./deploy/update.sh` is the
+whole switch. `test/integration/go-live.test.ts` proves this for every platform by changing
+only the environment.

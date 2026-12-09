@@ -196,6 +196,7 @@ describe('approval pages', () => {
     const page = await request(app).get(p).set('Cookie', COOKIE);
     expect(page.status).toBe(200);
     expect(page.text).toContain('Approve post for Web Brand');
+    expect(page.text).toContain('mock · mock account');
     expect(page.headers['content-security-policy']).toBeTruthy();
 
     const bad = await request(app)

@@ -1,9 +1,32 @@
 /** Platforms we can publish to. `mock` exists only when ENABLE_MOCK_PLATFORM=true. */
-export const PUBLISH_PLATFORMS = ['facebook', 'instagram', 'linkedin', 'mock'] as const;
+export const PUBLISH_PLATFORMS = [
+  'facebook',
+  'instagram',
+  'linkedin',
+  'linkedin_org',
+  'gbp',
+  'youtube',
+  'tiktok',
+  'pinterest',
+  'threads',
+  'x',
+  'mock',
+] as const;
 export type PublishPlatform = (typeof PUBLISH_PLATFORMS)[number];
 
 /** Account kinds that can be connected to a brand. */
-export const CONNECT_PLATFORMS = ['facebook', 'linkedin', 'google_drive'] as const;
+export const CONNECT_PLATFORMS = [
+  'facebook',
+  'linkedin',
+  'google_drive',
+  'linkedin_org',
+  'gbp',
+  'youtube',
+  'tiktok',
+  'pinterest',
+  'threads',
+  'x',
+] as const;
 export type ConnectPlatform = (typeof CONNECT_PLATFORMS)[number];
 
 export type AccountPlatform = PublishPlatform | 'google_drive';
