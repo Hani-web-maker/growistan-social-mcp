@@ -29,7 +29,8 @@ interface PendingAuthorize {
 /** Google sign-in for approvers, and the consent screen of the MCP OAuth flow. */
 export function authRoutes(deps: Deps, provider: PgOAuthProvider): Router {
   const r = express.Router();
-  r.use(express.urlencoded({ extended: false, limit: '20kb' }));
+  // Scoped to this router's own form: an app-wide parser would cap every other page's form.
+  r.use('/oauth/consent', express.urlencoded({ extended: false, limit: '20kb' }));
   const google = () => {
     if (!deps.cfg.GOOGLE_CLIENT_ID || !deps.cfg.GOOGLE_CLIENT_SECRET)
       throw new Error('GOOGLE_CLIENT_ID/SECRET are not set.');

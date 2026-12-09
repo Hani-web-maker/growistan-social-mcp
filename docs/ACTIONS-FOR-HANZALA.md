@@ -95,7 +95,7 @@ https://developers.facebook.com/docs/permissions
       `docs/setup/APP-REVIEW-TEXT.md` §Meta) and attach a **screencast**
       (record once, reuse): Claude → "connect Facebook" link → Meta login →
       choose Page → back to our success page → Claude schedules a post →
-      the post appears on the Page → Claude lists comments and replies →
+      the post appears on the Page → Claude lists comments and replies → Claude hides a spam comment →
       Claude shows insights. Show the permission dialog clearly. English
       captions on screen.
 - [ ] Give the reviewer a **test user**: Meta asks for login credentials of a
@@ -116,7 +116,9 @@ https://developers.facebook.com/docs/threads/posts/delete-posts
 - [ ] App Dashboard → **Create app** → use case **"Access the Threads API"** (Meta may
       offer adding it to the existing app; either works).
 - [ ] Use case → Permissions: add `threads_basic`, `threads_content_publish`,
-      `threads_manage_insights`, `threads_delete`. These are the four the server asks for.
+      `threads_manage_insights`, `threads_delete`, `threads_read_replies` and
+      `threads_manage_replies`. These are the six the server asks for (the last two read,
+      hide and answer replies for the comment inbox).
 - [ ] Use case → Settings: **Redirect callback URL**
       `https://social.growistan.com/connect/oauth/threads/callback`; also fill the
       uninstall and delete callback URLs with `https://social.growistan.com/legal/data-deletion`.
@@ -126,8 +128,8 @@ https://developers.facebook.com/docs/threads/posts/delete-posts
       client profile you want to try before review; accept the invite in the Threads app
       (Settings → Account → Website permissions → Invites). The default
       `THREADS_APP_REVIEW=development` lets testers connect and post.
-- [ ] App Review for the four permissions with a screencast of the connect link, a post
-      made through Claude, and deleting it. Business Verification from 1.1 is reused.
+- [ ] App Review for the six permissions with a screencast of the connect link, a post
+      made through Claude, Claude listing and answering a reply, hiding one, and deleting the post. Business Verification from 1.1 is reused.
 - [ ] When approved: `THREADS_APP_REVIEW=approved`.
 
 ### 1.3 Google Business Profile API (issue #3)
@@ -305,6 +307,30 @@ The server serves all three pages, so every review form can use these URLs:
 - [ ] Videos without music are fine: they get the clips' own sound, or silence.
 
 ---
+
+## 4. Approval and reply emails (about 10 minutes)
+
+Approval links (posts, policy changes, drafted replies) are emailed to the brand's owners and
+managers. Without SMTP they are only shown to Claude, which passes them on in chat.
+
+- [ ] Pick an SMTP sender for `growistan.com` (Google Workspace SMTP relay, Zoho, Brevo,
+      Postmark…). Add its SPF and DKIM DNS records so mail does not land in spam.
+- [ ] `.env`: `SMTP_URL=smtps://user:password@smtp.example.com:465`,
+      `MAIL_FROM=Growistan Social <social@growistan.com>`; `./deploy/update.sh`.
+- [ ] Ask Claude to create a test post for "Growistan Ventures" and check the email arrives
+      on your phone; open the link, sign in with Google, approve.
+
+## 5. Replies to comments and reviews
+
+- [ ] Decide per brand who may answer without a human. Default `can_reply_comments` and
+      `can_reply_reviews` are `off`: every reply is drafted for approval. Negative, legal and
+      sensitive comments and 1–2 star reviews are always drafted, whatever the setting.
+      To let Claude answer simple positive comments for a brand: "set can_reply_comments to
+      positive_only for <brand>" (needs your approval link).
+- [ ] Accounts connected before this release lack the Threads reply permissions: open a new
+      `get_connect_link` for each Threads account after the Threads review (section 1.2).
+- [ ] YouTube comment replies use the `youtube.force-ssl` scope the connect link already asks for.
+- [ ] Business Profile review replies need the API approval from section 1.3; nothing else.
 
 ## How a platform goes live (config only)
 

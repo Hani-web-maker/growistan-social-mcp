@@ -259,6 +259,17 @@ export function createApp(
     res.status(404).set(SECURITY_HEADERS).json({ error: 'not_found' });
   });
   app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    // Body-parser refusals (too large, malformed) are the client's mistake, not a server error.
+    const status = (err as { status?: unknown }).status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      deps.log.warn({ err: err.message, req: res.locals.requestId }, 'request refused');
+      if (!res.headersSent)
+        res
+          .status(status)
+          .set(SECURITY_HEADERS)
+          .json({ error: status === 413 ? 'request_too_large' : 'bad_request' });
+      return;
+    }
     deps.log.error({ err, req: res.locals.requestId }, 'unhandled error');
     if (!res.headersSent)
       res.status(500).json({ error: 'internal_error', request_id: res.locals.requestId });

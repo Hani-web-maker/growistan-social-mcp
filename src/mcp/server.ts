@@ -1,15 +1,14 @@
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Caller, Deps } from '../context.js';
 import { scrubSecrets } from '../lib/secrets.js';
+import { registerPromptsAndResources } from './prompts.js';
 import {
   audit,
-  findBrand,
   getGlobalKill,
   IdempotencyConflict,
   listAudit,
-  listBrands,
   setGlobalKill,
   withIdempotency,
 } from '../db/repo.js';
@@ -18,6 +17,30 @@ import { sha256Hex, stableStringify } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
 import { deletePublishedPost } from '../services/delete.js';
 import { getPostMetrics } from '../services/metrics.js';
+import {
+  HideInput,
+  hideComment,
+  ListInboxInput,
+  listComments,
+  listReviews,
+  ReplyInput,
+  replyToComment,
+  replyToReview,
+} from '../services/engagement.js';
+import {
+  BestTimesInput,
+  bestTimesFor,
+  TopPostsInput,
+  topPosts,
+  WeeklyReportInput,
+  weeklyReportData,
+} from '../services/analytics.js';
+import {
+  ContentMixInput,
+  contentMixReport,
+  SuggestSlotsInput,
+  suggestSlotsFor,
+} from '../services/calendar.js';
 import { formatLocal } from '../lib/time.js';
 import { PolicyPatchSchema } from '../policy/schema.js';
 import { platformAccess } from '../rules/access.js';
@@ -62,16 +85,18 @@ import {
   validatePost,
 } from '../services/posts.js';
 
-export const SERVER_INSTRUCTIONS = `Growistan Social: agency social media manager for many brands (Facebook Pages, Instagram, LinkedIn now; more platforms later).
+export const SERVER_INSTRUCTIONS = `Growistan Social: agency social media manager for many brands. Platforms: Facebook Pages, Instagram, Threads, LinkedIn (profile and company page), Google Business Profile, YouTube, TikTok and Pinterest (X only when the operator enables it). get_platform_rules shows which are live and which await platform approval.
 
 How to work:
-1. list_brands → pick the brand (id or slug). get_brand shows its voice, hashtags, time zone and policy.
+1. list_brands → pick the brand (id or slug). get_brand shows its voice, hashtags, time zone, content mix and policy.
 2. list_accounts(brand) shows connected accounts and health. If one is missing or needs reconnect, get_connect_link and give the link to the human.
-3. Media: import_media (Drive path like "Social/Photos", Drive file, public URL or base64) → media_id. prepare_media previews platform crops.
-4. validate_post first, then create_post with an idempotency_key. Times are brand-local unless you pass a timezone: when={type:"at", local:"2026-12-08T10:00"}.
-5. The server enforces each brand's policy (autonomy, caps, duplicates, banned words, kill switch). If a post needs approval, give the approval_url to a human. Never try to work around a block: follow the "fix" in the error.
-6. get_post shows status and live URLs per platform. Scheduled posts publish from the server even when no chat is open.
-Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice).`;
+3. Media: import_media (Drive path like "Social/Photos", Drive file, public URL or base64) → media_id. render_graphic and make_video build branded graphics and videos; prepare_media previews platform crops.
+4. Plan: suggest_slots gives free times that respect caps and spacing; content_mix_report and best_times show what to post and when. Give each post a category.
+5. validate_post first, then create_post with an idempotency_key. Times are brand-local unless you pass a timezone: when={type:"at", local:"2026-12-08T10:00"}.
+6. The server enforces each brand's policy (autonomy, caps, duplicate captions and look-alike photos, banned words, disclaimers, kill switch). If something needs approval the result has an approval_url; approvers are also emailed. Never try to work around a block: follow the "fix" in the error.
+7. Engagement: list_comments and list_reviews are a unified inbox (newest first, needs_reply by default). reply_to_comment / reply_to_review send or, for negative, legal or sensitive items, draft for approval.
+8. Results: get_post, get_metrics, top_posts and weekly_report_data. Scheduled posts publish from the server even when no chat is open.
+Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice). Prompts: daily_posting_run, plan_week, reply_to_new_comments, weekly_client_report, onboard_brand. Resources: rules://platforms, templates://studio, brand://{slug}/kit, brand://{slug}/calendar.`;
 
 const brandArg = z.string().min(1).max(100).describe('Brand id (uuid) or slug, from list_brands.');
 const idem = z
@@ -428,6 +453,90 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     (a) => getPostMetrics(deps, caller, a),
   );
 
+  // ---------------- engagement ----------------
+
+  tool(
+    'list_comments',
+    "Unified inbox of comments on the brand's published posts across platforms, newest first. Default status needs_reply: questions, complaints, legal and sensitive comments nobody answered yet. Each item has a classification (question, negative, legal, sensitive, positive, neutral, spam) and the post it is on. refresh:true reads the platforms now (otherwise up to 15 minutes old). Platforms without comment access are listed under not_covered.",
+    ListInboxInput,
+    { readOnly: true },
+    (a) => listComments(deps, caller, a),
+  );
+
+  tool(
+    'reply_to_comment',
+    'Answer a comment from list_comments. The server decides by the brand policy: a reply goes out at once only for full_auto brands whose can_reply_comments allows it; negative, legal and sensitive comments are ALWAYS drafted for a human, as is everything for approve_first and drafts_only brands. A drafted reply returns status awaiting_approval and an approval_url for a human (also emailed); it is sent after approval.',
+    ReplyInput,
+    {},
+    (a) => replyToComment(deps, caller, a),
+  );
+
+  tool(
+    'hide_comment',
+    'Hide (or with hidden:false, show again) a comment, e.g. spam or abuse. Reversible; the person who wrote it is not told. Facebook, Instagram, Threads and YouTube only. Not allowed for drafts_only brands. The reason is kept in the audit log.',
+    HideInput,
+    { idempotent: true },
+    (a) => hideComment(deps, caller, a),
+  );
+
+  tool(
+    'list_reviews',
+    'Google Business Profile reviews (and any other platform with reviews), newest first, with star rating, classification and whether they were answered. Default status needs_reply: every review without an answer. refresh:true reads them now.',
+    ListInboxInput,
+    { readOnly: true },
+    (a) => listReviews(deps, caller, a),
+  );
+
+  tool(
+    'reply_to_review',
+    "Answer a review from list_reviews, under the brand's can_reply_reviews policy: reviews of 1–2 stars, negative, legal or sensitive ones are ALWAYS drafted for a human approval link; positive ones may go out directly when the policy allows. Replies are public under the business name.",
+    ReplyInput,
+    {},
+    (a) => replyToReview(deps, caller, a),
+  );
+
+  // ---------------- analytics and calendar ----------------
+
+  tool(
+    'top_posts',
+    "A brand's best published posts over the last `days` (default 30), ranked by engagement (reactions + comments + shares + saves + clicks), engagement_rate (per person reached), reach, views or comments. Uses the latest stored reading (7-day when available). Optional platform filter.",
+    TopPostsInput,
+    { readOnly: true },
+    (a) => topPosts(deps, caller, a),
+  );
+
+  tool(
+    'best_times',
+    "Best brand-local hours to post, per platform, from this brand's own published posts and their metrics over the last `days` (default 90). Each platform has a confidence level (high/medium/low from sample size); with too little history it says confidence 'none' and returns the brand's posting slots (or general defaults) as the fallback, with the reason.",
+    BestTimesInput,
+    { readOnly: true },
+    (a) => bestTimesFor(deps, caller, a),
+  );
+
+  tool(
+    'weekly_report_data',
+    'Numbers for a weekly client report (Monday–Sunday, brand-local; default the last full week): totals and per-platform figures with week-over-week change, top 3 posts, posts that did not publish, and the content mix. Pair with the weekly_client_report prompt.',
+    WeeklyReportInput,
+    { readOnly: true },
+    (a) => weeklyReportData(deps, caller, a),
+  );
+
+  tool(
+    'suggest_slots',
+    "Free posting times for upcoming posts: each slot respects the brand's daily caps and minimum spacing on every platform given (counting posts already planned), prefers hours that performed best in the brand's history, spreads across days, and comes with a suggested content category to keep the mix balanced. Pass a slot's `when` straight to create_post.",
+    SuggestSlotsInput,
+    { readOnly: true },
+    (a) => suggestSlotsFor(deps, caller, a),
+  );
+
+  tool(
+    'content_mix_report',
+    "Balance of content categories (educational, project_showcase, offer…) over the last `days` (default 30) plus posts scheduled in the next 14 days, per category and per platform, compared with the brand's target mix (profile.content_mix) when set; says what to post next. Posts are categorised with create_post's `category`.",
+    ContentMixInput,
+    { readOnly: true },
+    (a) => contentMixReport(deps, caller, a),
+  );
+
   tool(
     'retry_post',
     'Retry one failed, missed or needs_review target (target_id from get_post) now. For needs_review you must first check the platform and pass confirm_not_published: true.',
@@ -578,113 +687,6 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     },
   );
 
-  // ---------------- resources ----------------
-
-  server.registerResource(
-    'platform-rules',
-    'rules://platforms',
-    {
-      title: 'Platform rules',
-      description: `Caption/hashtag/media limits per platform, with sources (rules version ${RULES_VERSION}).`,
-      mimeType: 'application/json',
-    },
-    async (uri) => ({
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: 'application/json',
-          text: JSON.stringify({ version: RULES_VERSION, rules: RULES }),
-        },
-      ],
-    }),
-  );
-
-  server.registerResource(
-    'brand-kit',
-    new ResourceTemplate('brand://{slug}/kit', {
-      list: async () => ({
-        resources: (await asActor(caller.actor, () => listBrands(deps.db, caller.brandAccess))).map(
-          (b) => ({
-            uri: `brand://${b.slug}/kit`,
-            name: `${b.name} brand kit`,
-            mimeType: 'application/json',
-          }),
-        ),
-      }),
-    }),
-    {
-      title: 'Brand kit',
-      description: "Voice, colours, fonts, hashtags, do/don't words for a brand.",
-      mimeType: 'application/json',
-    },
-    async (uri, vars) => {
-      const b = await asActor(caller.actor, () => findBrand(deps.db, String(vars.slug)));
-      if (!b || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(b.id)))
-        throw new Error('Brand not found');
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: 'application/json',
-            text: JSON.stringify({
-              name: b.name,
-              profile: b.profile,
-              brand_kit: b.brand_kit,
-              timezone: b.timezone,
-            }),
-          },
-        ],
-      };
-    },
-  );
-
-  // ---------------- prompts ----------------
-
-  server.registerPrompt(
-    'daily_posting_run',
-    {
-      description:
-        "Daily run for one brand: check accounts, pick media, write and schedule today's posts.",
-      argsSchema: { brand: z.string() },
-    },
-    ({ brand }) => ({
-      messages: [
-        {
-          role: 'user',
-          content: {
-            type: 'text',
-            text: `Run today's social posting for brand "${brand}":
-1. get_brand and list_accounts; if any account is unhealthy, stop and report the connect link needed.
-2. list_posts for today and tomorrow; do not double-post.
-3. Pick unused media (list_media unused:true, or import_media from the brand Drive folder).
-4. Write captions in the brand voice, per platform (Instagram: hashtags, no links; LinkedIn: professional; Facebook: conversational, link allowed).
-5. validate_post, then create_post with when={type:"next_slot"} and an idempotency_key like "${brand}-<date>-<n>".
-6. Report what was scheduled (scheduled_local) and any approval_url a human must open.`,
-          },
-        },
-      ],
-    }),
-  );
-
-  server.registerPrompt(
-    'plan_week',
-    {
-      description: 'Plan a week of posts for a brand and create them as drafts or scheduled posts.',
-      argsSchema: { brand: z.string(), week_start: z.string().describe('YYYY-MM-DD') },
-    },
-    ({ brand, week_start }) => ({
-      messages: [
-        {
-          role: 'user',
-          content: {
-            type: 'text',
-            text: `Plan a week of social posts for "${brand}" starting ${week_start}. Read get_brand (voice, services, policy caps) and list_posts for that week first. Propose a mix (educational, project showcase, offer, behind the scenes), respect max_posts_per_day, then create each post with validate_post → create_post using when={type:"at", local:...} in the brand time zone and a unique idempotency_key. Summarise the calendar at the end.`,
-          },
-        },
-      ],
-    }),
-  );
-
-  void compactRules;
+  registerPromptsAndResources(server, deps, caller);
   return server;
 }

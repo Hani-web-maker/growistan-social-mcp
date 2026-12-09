@@ -8,6 +8,7 @@ import { DriveClient } from '../connect/google.js';
 import { sha256Hex } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
 import { imageRendition, probe } from '../media/process.js';
+import { dHash } from '../media/phash.js';
 import { safeFetch } from '../media/safe-fetch.js';
 import { RULES_VERSION, rulesFor } from '../rules/platforms.js';
 import { validateForPlatform, videoRulesForPost } from '../rules/validate.js';
@@ -54,6 +55,8 @@ export interface MediaRow {
   filename: string | null;
   tags: string[];
   alt_text: string | null;
+  /** Perceptual hash of an image (media/phash.ts); null for video and not-yet-backfilled rows. */
+  phash: string | null;
   created_at: Date;
 }
 
@@ -258,11 +261,12 @@ export async function storeOne(
 
   const id = randomUUID();
   const key = `brands/${brandId}/originals/${id}`;
+  const phash = p.kind === 'image' ? await dHash(item.body) : null;
   await deps.storage.putPrivate(key, item.body, p.mime);
   const row = await one<MediaRow>(
     deps.db,
-    `INSERT INTO media (id, brand_id, kind, mime, width, height, duration_ms, bytes, sha256, storage_key, source, filename, tags, alt_text, probe)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+    `INSERT INTO media (id, brand_id, kind, mime, width, height, duration_ms, bytes, sha256, storage_key, source, filename, tags, alt_text, probe, phash)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
      ON CONFLICT (brand_id, sha256) DO UPDATE SET tags = media.tags RETURNING *`,
     [
       id,
@@ -280,6 +284,7 @@ export async function storeOne(
       tagsFor ? tagsFor({ kind: p.kind, width: p.width, height: p.height }) : tags,
       alt ?? null,
       JSON.stringify(p.details),
+      phash,
     ],
   );
   await audit(deps.db, {

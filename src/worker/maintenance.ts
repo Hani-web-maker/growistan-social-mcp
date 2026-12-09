@@ -5,6 +5,7 @@ import { WORKER_PRINCIPAL } from './publisher.js';
 import type { Alerter } from '../lib/alerts.js';
 import { AdapterError } from '../adapters/types.js';
 import { accessToken, renewIfAging, selfRefreshing } from '../services/accounts.js';
+import { dHash } from '../media/phash.js';
 
 /**
  * Account health: once a day per account, ask the platform whether the token still works.
@@ -132,4 +133,50 @@ export async function cleanup(deps: Deps): Promise<void> {
   await deps.db.query("DELETE FROM oauth_tokens WHERE expires_at < now() - interval '7 days'");
   await deps.db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   await deps.db.query("DELETE FROM idempotency_keys WHERE created_at < now() - interval '30 days'");
+}
+
+/**
+ * Perceptual-hash backfill (#39): images imported before media.phash existed get one, and the
+ * post targets that use them pick it up, so near-duplicate detection also covers older posts.
+ * A file that cannot be decoded is marked (probe.phash_error) and not tried again.
+ */
+export async function backfillPhashes(deps: Deps, limit = 50): Promise<number> {
+  const due = await many<{ media_id: string; brand_id: string }>(
+    deps.db,
+    'SELECT media_id, brand_id FROM worker_phash_due($1)',
+    [limit],
+  );
+  for (const d of due) {
+    await withScope({ user: WORKER_PRINCIPAL, brandId: d.brand_id }, async () => {
+      const m = await one<{ storage_key: string }>(
+        deps.db,
+        'SELECT storage_key FROM media WHERE id = $1',
+        [d.media_id],
+      );
+      if (!m) return;
+      let phash: string;
+      try {
+        phash = await dHash(await deps.storage.getPrivate(m.storage_key));
+      } catch (err) {
+        deps.log.warn({ err, media: d.media_id }, 'perceptual hash failed');
+        await deps.db.query(
+          `UPDATE media SET probe = probe || jsonb_build_object('phash_error', $2::text) WHERE id = $1`,
+          [d.media_id, (err as Error).message.slice(0, 200)],
+        );
+        return;
+      }
+      await deps.db.query('UPDATE media SET phash = $2 WHERE id = $1', [d.media_id, phash]);
+      // Rebuild each affected target's list, in media order, from the media rows.
+      await deps.db.query(
+        `UPDATE post_targets t SET media_phashes = COALESCE((
+           SELECT array_agg(m.phash ORDER BY x.ord)
+             FROM jsonb_array_elements_text(t.content->'media_ids') WITH ORDINALITY AS x(id, ord)
+             JOIN media m ON m.id = x.id::uuid AND m.brand_id = t.brand_id
+            WHERE m.phash IS NOT NULL), '{}')
+          WHERE t.brand_id = $2 AND t.content->'media_ids' ? $1`,
+        [d.media_id, d.brand_id],
+      );
+    });
+  }
+  return due.length;
 }

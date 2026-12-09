@@ -9,12 +9,13 @@ import {
   findBannedWords,
   missingDisclaimers,
   normalizeCaption,
-  reviewReplyDecision,
+  replyDecision,
   type ExistingTarget,
   type PlannedTarget,
   type PolicyInput,
 } from '../../src/policy/engine.js';
 import { DEFAULT_POLICY, PolicySchema, type Policy } from '../../src/policy/schema.js';
+import type { Classification } from '../../src/engagement/classify.js';
 
 const TZ = 'Asia/Karachi';
 const at = (iso: string) => new Date(iso);
@@ -28,6 +29,7 @@ function target(p: Partial<PlannedTarget> = {}): PlannedTarget {
     caption: 'Fresh kitchen renovation finished this week in DHA Lahore',
     otherTexts: [],
     mediaHashes: ['m1'],
+    mediaPhashes: ['f0f0f0f0f0f0f0f0'],
     ...p,
   };
 }
@@ -39,6 +41,7 @@ function existing(p: Partial<ExistingTarget> = {}): ExistingTarget {
     scheduledAt: at('2026-12-08T01:00:00Z'),
     captionNorm: normalizeCaption('Something completely different about bathrooms'),
     mediaHashes: ['other'],
+    mediaPhashes: ['0123456789abcdef'],
     ...p,
   };
 }
@@ -61,6 +64,7 @@ describe('schema defaults', () => {
     expect(DEFAULT_POLICY.autonomy).toBe('approve_first');
     expect(DEFAULT_POLICY.can_delete).toBe(false);
     expect(DEFAULT_POLICY.can_reply_reviews).toBe('off');
+    expect(DEFAULT_POLICY.can_reply_comments).toBe('off');
     expect(DEFAULT_POLICY.max_posts_per_day).toEqual({ default: 3 });
   });
   it('rejects unknown keys', () => {
@@ -278,6 +282,47 @@ describe('scheduling rules', () => {
     );
     expect(d.violations.map((v) => v.code)).toEqual(['duplicate']);
   });
+  it('blocks a similar-looking photo (perceptual hash) within the window', () => {
+    // 3 bits differ from the planned image: a resize or re-encode of the same photo.
+    const d = evaluatePost(
+      input({
+        existing: [
+          existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaPhashes: ['f0f0f0f0f0f0f0f7'] }),
+        ],
+      }),
+    );
+    expect(d.violations.map((v) => v.code)).toEqual(['duplicate']);
+    expect(d.violations[0]!.message).toContain('a photo that looks the same');
+  });
+  it('allows a different photo (perceptual hash far apart)', () => {
+    const d = evaluatePost(
+      input({
+        existing: [
+          existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaPhashes: ['0f0f0f0f0f0f0f0f'] }),
+        ],
+      }),
+    );
+    expect(d.outcome).toBe('publish');
+  });
+  it('names the reason for a repeated caption or file', () => {
+    const cap = evaluatePost(
+      input({
+        existing: [
+          existing({
+            scheduledAt: at('2026-12-01T05:00:00Z'),
+            captionNorm: normalizeCaption(target().caption),
+          }),
+        ],
+      }),
+    );
+    expect(cap.violations[0]!.message).toContain('nearly the same caption');
+    const file = evaluatePost(
+      input({
+        existing: [existing({ scheduledAt: at('2026-12-01T05:00:00Z'), mediaHashes: ['m1'] })],
+      }),
+    );
+    expect(file.violations[0]!.message).toContain('the same media file');
+  });
   it('allows duplicates outside the window, on other platforms, or when disabled', () => {
     const old = existing({ scheduledAt: at('2026-10-01T05:00:00Z'), mediaHashes: ['m1'] });
     expect(evaluatePost(input({ existing: [old] })).outcome).toBe('publish');
@@ -330,13 +375,64 @@ describe('checkDelete', () => {
   });
 });
 
-describe('reviewReplyDecision', () => {
-  it('follows the policy and always drafts 3 stars or below', () => {
-    expect(reviewReplyDecision(DEFAULT_POLICY, 5)).toBe('block');
-    expect(reviewReplyDecision(policy({ can_reply_reviews: 'positive_only' }), 5)).toBe('allow');
-    expect(reviewReplyDecision(policy({ can_reply_reviews: 'positive_only' }), 3)).toBe('draft');
-    expect(reviewReplyDecision(policy({ can_reply_reviews: 'all' }), 1)).toBe('draft');
-    expect(reviewReplyDecision(policy({ can_reply_reviews: 'all' }), 4)).toBe('allow');
+describe('replyDecision', () => {
+  const auto = (p: Partial<Policy> = {}) => policy({ autonomy: 'full_auto', ...p });
+  const comment = (classification: Classification) => ({
+    kind: 'comment' as const,
+    classification,
+  });
+  const review = (classification: Classification) => ({ kind: 'review' as const, classification });
+
+  it('always drafts negative, legal and sensitive items, whatever the policy', () => {
+    const all = auto({ can_reply_comments: 'all', can_reply_reviews: 'all' });
+    for (const c of ['negative', 'legal', 'sensitive'] as const) {
+      expect(replyDecision(all, comment(c), 'Sorry to hear that').decision).toBe('draft');
+      expect(replyDecision(all, review(c), 'Sorry to hear that').decision).toBe('draft');
+    }
+  });
+  it('drafts everything for approve_first and drafts_only brands', () => {
+    const r = replyDecision(policy({ can_reply_comments: 'all' }), comment('positive'), 'Thanks!');
+    expect(r).toEqual({
+      decision: 'draft',
+      reason: "The brand is approve_first: replies need a human's approval.",
+    });
+    expect(
+      replyDecision(
+        policy({ autonomy: 'drafts_only', can_reply_comments: 'all' }),
+        comment('question'),
+        'x',
+      ).decision,
+    ).toBe('draft');
+  });
+  it('follows can_reply_comments / can_reply_reviews for full_auto brands', () => {
+    expect(replyDecision(auto(), comment('positive'), 'Thanks!')).toEqual({
+      decision: 'draft',
+      reason: "The brand's can_reply_comments is off: replies need approval.",
+    });
+    const pos = auto({ can_reply_comments: 'positive_only', can_reply_reviews: 'positive_only' });
+    expect(replyDecision(pos, comment('positive'), 'Thanks!').decision).toBe('send');
+    expect(replyDecision(pos, comment('question'), 'Yes, we do.')).toMatchObject({
+      decision: 'draft',
+      reason: "The brand's can_reply_comments is positive_only and this comment is question.",
+    });
+    expect(replyDecision(pos, review('positive'), 'Thank you!').decision).toBe('send');
+    expect(replyDecision(pos, review('neutral'), 'Thank you.').decision).toBe('draft');
+    const all = auto({ can_reply_comments: 'all' });
+    expect(replyDecision(all, comment('question'), 'Yes, we do.').decision).toBe('send');
+    expect(replyDecision(all, comment('neutral'), 'Thanks.').decision).toBe('send');
+    expect(replyDecision(all, review('positive'), 'Thanks.').decision).toBe('draft'); // reviews still off
+  });
+  it('blocks banned words and replies to spam', () => {
+    const all = auto({ can_reply_comments: 'all', banned_words: ['cheapest'] });
+    expect(replyDecision(all, comment('question'), 'We are the CHEAPEST in town')).toEqual({
+      decision: 'block',
+      reason: 'The reply contains the banned word "cheapest".',
+      fix: 'Rewrite the reply without "cheapest".',
+    });
+    expect(replyDecision(all, comment('spam'), 'Thanks')).toMatchObject({
+      decision: 'block',
+      fix: 'Hide it with hide_comment instead (where the platform allows).',
+    });
   });
 });
 
@@ -364,6 +460,7 @@ describe('diffPolicy', () => {
       regulated: false,
       can_delete: true,
       can_reply_reviews: 'all',
+      can_reply_comments: 'positive_only',
     });
     const d = diffPolicy(before, after);
     expect(d.tightened).toEqual([]);
@@ -378,10 +475,16 @@ describe('diffPolicy', () => {
       'regulated',
       'can_delete',
       'can_reply_reviews',
+      'can_reply_comments',
     ]);
   });
   it('detects tightening, and treats a removed cap as unlimited', () => {
-    const before = policy({ max_posts_per_day: {}, can_delete: true, can_reply_reviews: 'all' });
+    const before = policy({
+      max_posts_per_day: {},
+      can_delete: true,
+      can_reply_reviews: 'all',
+      can_reply_comments: 'all',
+    });
     const after = policy({
       autonomy: 'drafts_only',
       max_posts_per_day: { facebook: 2 },
@@ -402,6 +505,7 @@ describe('diffPolicy', () => {
         'regulated',
         'can_delete',
         'can_reply_reviews',
+        'can_reply_comments',
         'min_minutes_between_posts',
         'duplicate_window_days',
       ]),

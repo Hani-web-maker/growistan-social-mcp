@@ -86,6 +86,43 @@ Validation errors for these options: `privacy_required`, `privacy_invalid`,
 | `get_metrics {post_id, live?}`                                                                                                       | Readings at 1 h, 24 h and 7 d after publishing (views, reach, reactions, comments, shares, saves, clicks + raw platform metrics); `live` also reads now. LinkedIn profiles, Business Profile, and Pinterest while in the sandbox: `not_supported_by_platform`.                                                                                                                                                                    |
 | `get_post {post_id}`                                                                                                                 | Status per platform, live URLs, errors with fixes, warnings.                                                                                                                                                                                                                                                                                                                                                                      |
 
+## Planning and analytics
+
+| Tool                                                      | Purpose                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `suggest_slots {brand, platforms?, count?, from?, days?}` | Free brand-local times that respect daily caps and minimum spacing on every platform (posts already planned count), prefer the brand's best hours, spread one per day first, skip times that do not exist on a daylight-saving change, and carry a `suggested_category`. Pass `when` to `create_post`. `no_accounts` when nothing is connected. |
+| `content_mix_report {brand, days?, platform?}`            | Posts per category over the last `days` (default 30) plus the next 14 days, per platform, against `profile.content_mix` (or an even spread over the default categories); names the categories to post next.                                                                                                                                     |
+| `best_times {brand, platform?, days?}`                    | Best hours per platform from the brand's own history (default 90 days). Confidence `high` (≥40 posts over ≥5 hours), `medium` (15/3), `low` (5/2); below that `none` with the brand's posting slots or general defaults as the fallback, and the reason.                                                                                        |
+| `top_posts {brand, days?, platform?, by?, limit?}`        | Best posts by `engagement`, `engagement_rate`, `reach`, `views` or `comments`, from the latest stored reading (7-day, then lifetime, 24 h, 1 h).                                                                                                                                                                                                |
+| `weekly_report_data {brand, week_start?}`                 | Monday–Sunday brand-local (default last full week): totals and per-platform numbers with week-over-week change, top 3 posts, failed or missed posts, content mix. `invalid_week_start` if the date is not a Monday.                                                                                                                             |
+
+Posts carry an optional `category` (`create_post`/`update_post`, lowercase like `project_showcase`).
+Duplicate detection compares captions and media: the same file, or a photo that looks the same
+(64-bit perceptual hash, Hamming distance ≤ 10).
+
+A worker job backfills metrics: posts published 30–365 days ago without a settled 7-day reading
+get one `lifetime` reading (failures retried daily, at most 3 times).
+
+## Engagement
+
+| Tool                                                                   | Purpose                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_comments {brand, status?, platform?, refresh?, cursor?, limit?}` | Unified comment inbox, newest first. `status`: `needs_reply` (default: questions, complaints, legal and sensitive items not answered), `open`, `awaiting_approval`, `replied`, `hidden`, `all`. Each item has a `classification` and the post it is on. Synced every 15 min; `refresh:true` reads now. Platforms without comment access are listed under `not_covered`. |
+| `reply_to_comment {brand, item_id, text, idempotency_key?}`            | Sends at once only when the policy allows it (see below); otherwise `awaiting_approval` with an `approval_url` (also emailed). Errors: `already_replied`, `reply_too_long`, `reply_blocked` (banned word or spam), `own_comment`, `not_supported_by_platform`.                                                                                                          |
+| `hide_comment {brand, item_id, hidden?, reason}`                       | Hide or unhide (Facebook, Instagram, Threads, YouTube). Not for `drafts_only` brands.                                                                                                                                                                                                                                                                                   |
+| `list_reviews {brand, status?, platform?, refresh?, cursor?, limit?}`  | Google Business Profile reviews with star rating; `needs_reply` = every unanswered review.                                                                                                                                                                                                                                                                              |
+| `reply_to_review {brand, item_id, text, idempotency_key?}`             | Public reply under the business name, same policy rules.                                                                                                                                                                                                                                                                                                                |
+
+Who answers what (policy `can_reply_comments` / `can_reply_reviews`: `off` (default), `positive_only`, `all`):
+
+1. Banned words or spam: refused (`reply_blocked`).
+2. Negative, legal (lawyer, refund claim, lawsuit…) or sensitive (injury, health, discrimination…), and 1–2 star reviews: **always** drafted for a human.
+3. Brand not `full_auto`: drafted.
+4. `off`: drafted. `positive_only`: sent only for positive items. `all`: sent.
+
+Comment coverage: Facebook Pages, Instagram, Threads, YouTube, LinkedIn company pages. LinkedIn
+profiles, TikTok, Pinterest and X have no comment API for this app (`not_covered` gives the reason).
+
 ## Control
 
 | `get_policy {brand}`                                         | Current policy.                                                               |
@@ -98,5 +135,8 @@ Validation errors for these options: `privacy_required`, `privacy_invalid`,
 ## Resources and prompts
 
 - `rules://platforms`: limits per platform with source URLs and `verified` flags.
+- `templates://studio`: fields of each `render_graphic` template and the default content categories.
 - `brand://{slug}/kit`: brand kit for caption writing.
-- Prompts: `daily_posting_run {brand}`, `plan_week {brand, week_start}`.
+- `brand://{slug}/calendar`: posts from now to 30 days ahead.
+- Prompts: `daily_posting_run {brand}`, `plan_week {brand, week_start}`, `reply_to_new_comments {brand}`,
+  `weekly_client_report {brand, week_start?}`, `onboard_brand {name, website?}`.

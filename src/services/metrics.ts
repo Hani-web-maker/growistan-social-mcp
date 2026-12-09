@@ -91,44 +91,71 @@ export async function collectDueMetrics(deps: Deps, limit = 20): Promise<number>
     window_label: MetricsWindow;
     due_at: Date;
   }>(deps.db, 'SELECT * FROM worker_metrics_due($1, $2)', [deps.now(), limit]);
-  for (const d of due) {
-    await withScope({ user: WORKER, brandId: d.brand_id }, async () => {
-      const t = await one<TargetRow>(
-        deps.db,
-        "SELECT * FROM post_targets WHERE id = $1 AND brand_id = $2 AND status = 'published'",
-        [d.target_id, d.brand_id],
-      );
-      if (!t) return;
-      const r = await read(deps, t);
-      const metrics =
-        r.status === 'ok'
-          ? r.metrics
-          : r.status === 'not_supported'
-            ? { reason: r.reason, doc_url: r.docUrl }
-            : {};
-      await deps.db.query(
-        `INSERT INTO metrics_snapshots (brand_id, target_id, account_id, captured_at, window_label, metrics, status, error, due_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (target_id, window_label)
-           WHERE target_id IS NOT NULL AND window_label IN ('1h', '24h', '7d')
-         DO UPDATE SET captured_at = EXCLUDED.captured_at, metrics = EXCLUDED.metrics,
-                       status = EXCLUDED.status, error = EXCLUDED.error,
-                       attempts = metrics_snapshots.attempts + 1`,
-        [
-          t.brand_id,
-          t.id,
-          t.account_id,
-          deps.now(),
-          d.window_label,
-          JSON.stringify(metrics),
-          r.status,
-          r.status === 'error' ? r.message.slice(0, 1000) : null,
-          d.due_at,
-        ],
-      );
-    });
-  }
+  for (const d of due) await readAndStore(deps, d.brand_id, d.target_id, d.window_label, d.due_at);
   return due.length;
+}
+
+/**
+ * Metrics backfill (#36): published posts older than the 30-day reading window that never got a
+ * 7-day reading get one 'lifetime' reading (current totals). Runs hourly in small batches so it
+ * never competes with publishing or the platforms' rate limits.
+ */
+export async function backfillMetrics(deps: Deps, limit = 20): Promise<number> {
+  const due = await many<{ target_id: string; brand_id: string }>(
+    deps.db,
+    'SELECT * FROM worker_metrics_backfill_due($1, $2)',
+    [deps.now(), limit],
+  );
+  for (const d of due) await readAndStore(deps, d.brand_id, d.target_id, 'lifetime', null);
+  return due.length;
+}
+
+async function readAndStore(
+  deps: Deps,
+  brandId: string,
+  targetId: string,
+  window: MetricsWindow | 'lifetime',
+  dueAt: Date | null,
+): Promise<void> {
+  await withScope({ user: WORKER, brandId }, async () => {
+    const t = await one<TargetRow>(
+      deps.db,
+      "SELECT * FROM post_targets WHERE id = $1 AND brand_id = $2 AND status = 'published'",
+      [targetId, brandId],
+    );
+    if (!t) return;
+    const r = await read(deps, t);
+    const metrics =
+      r.status === 'ok'
+        ? r.metrics
+        : r.status === 'not_supported'
+          ? { reason: r.reason, doc_url: r.docUrl }
+          : {};
+    const conflict =
+      window === 'lifetime'
+        ? `ON CONFLICT (target_id) WHERE target_id IS NOT NULL AND window_label = 'lifetime'`
+        : `ON CONFLICT (target_id, window_label)
+             WHERE target_id IS NOT NULL AND window_label IN ('1h', '24h', '7d')`;
+    await deps.db.query(
+      `INSERT INTO metrics_snapshots (brand_id, target_id, account_id, captured_at, window_label, metrics, status, error, due_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ${conflict}
+       DO UPDATE SET captured_at = EXCLUDED.captured_at, metrics = EXCLUDED.metrics,
+                     status = EXCLUDED.status, error = EXCLUDED.error,
+                     attempts = metrics_snapshots.attempts + 1`,
+      [
+        t.brand_id,
+        t.id,
+        t.account_id,
+        deps.now(),
+        window,
+        JSON.stringify(metrics),
+        r.status,
+        r.status === 'error' ? r.message.slice(0, 1000) : null,
+        dueAt,
+      ],
+    );
+  });
 }
 
 function snapshotView(s: SnapshotRow | undefined): Record<string, unknown> | null {
@@ -182,9 +209,11 @@ export async function getPostMetrics(
         continue;
       }
       const mine = snaps.filter((s) => s.target_id === t.id);
-      const windows = Object.fromEntries(
+      const windows: Record<string, unknown> = Object.fromEntries(
         WINDOWS.map((w) => [w, snapshotView(mine.find((s) => s.window_label === w))]),
       );
+      const lifetime = mine.find((s) => s.window_label === 'lifetime');
+      if (lifetime) windows.lifetime = snapshotView(lifetime);
       const entry: Record<string, unknown> = {
         platform: t.platform,
         status: t.status,

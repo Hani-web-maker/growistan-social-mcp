@@ -35,6 +35,10 @@ export function page(res: Response, status: number, title: string, body: string)
  button{font:inherit;padding:10px 18px;border-radius:8px;border:0;cursor:pointer;margin-right:8px}
  .ok{background:#1f7a4d;color:#fff} .no{background:#e8eaee;color:#1d2430} .warn{color:#9a4d00}
  img{max-width:100%;border-radius:8px} label{display:block;margin:8px 0} code{background:#eef0f3;padding:1px 5px;border-radius:4px}
+ textarea{box-sizing:border-box;width:100%;font:inherit;padding:10px 12px;border:1px solid #cfd4dc;border-radius:8px;margin:4px 0 12px}
+ input[name=note]{box-sizing:border-box;font:inherit;padding:8px 10px;border:1px solid #cfd4dc;border-radius:8px}
+ .target{border-top:1px solid #e8eaee;padding-top:8px;margin-top:16px} .actions{margin-top:16px}
+ @media (max-width:600px){main{margin:0;border-radius:0;padding:18px 16px;box-shadow:none} button{width:100%;margin:6px 0;padding:14px}}
 </style></head><body><main>${body}</main></body></html>`),
     );
 }

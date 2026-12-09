@@ -6,8 +6,11 @@ import { withScope } from '../db/scope.js';
 import type { Actor } from '../domain.js';
 import { sha256Hex } from '../lib/crypto.js';
 import { formatLocal } from '../lib/time.js';
+import { findBannedWords, missingDisclaimers, normalizeCaption } from '../policy/engine.js';
 import { PolicySchema } from '../policy/schema.js';
+import { validateForPlatform } from '../rules/validate.js';
 import { ensureRendition, requireMedia } from '../services/media.js';
+import { REPLY_MAX } from '../services/engagement.js';
 import { refreshPostStatus, type TargetRow } from '../services/posts.js';
 import { csrfToken, csrfValid, esc, getSession, loginRedirect, page } from './web.js';
 
@@ -17,7 +20,7 @@ export const LINK_PRINCIPAL = 'system:link';
 interface ApprovalRow {
   id: string;
   brand_id: string;
-  kind: 'post' | 'policy';
+  kind: 'post' | 'policy' | 'reply';
   subject_id: string | null;
   status: string;
   payload: Record<string, unknown>;
@@ -55,7 +58,8 @@ async function inApprovalScope<T>(deps: Deps, token: string, fn: () => Promise<T
 
 export function approveRoutes(deps: Deps): Router {
   const r = express.Router();
-  r.use(express.urlencoded({ extended: false, limit: '20kb' }));
+  // Room for edited captions (up to 70,000 characters per platform).
+  r.use('/approve', express.urlencoded({ extended: false, limit: '400kb' }));
 
   r.get('/approve/:token', (req, res) =>
     inApprovalScope(deps, req.params.token, async () => {
@@ -75,9 +79,10 @@ export function approveRoutes(deps: Deps): Router {
         );
       }
       const csrf = csrfToken(deps, session, `approve:${a.id}`);
-      const form = `<form method="post"><input type="hidden" name="csrf" value="${esc(csrf)}">
+      const controls = `<input type="hidden" name="csrf" value="${esc(csrf)}">
       <label>Note (optional)<br><input name="note" maxlength="500" style="width:100%"></label>
-      <button class="ok" name="decision" value="approve">Approve</button><button class="no" name="decision" value="reject">Reject</button></form>`;
+      <div class="actions"><button class="ok" name="decision" value="approve">Approve</button><button class="no" name="decision" value="reject">Reject</button></div>`;
+      const form = `<form method="post">${controls}</form>`;
 
       if (a.kind === 'policy') {
         const before = a.payload.before as Record<string, unknown>;
@@ -96,6 +101,32 @@ export function approveRoutes(deps: Deps): Router {
           `<h1>Policy change for ${esc(brand.name)}</h1>
         <p class="muted">Requested by ${esc(a.requested_by)}. This loosens the brand's safety settings.</p>
         <table cellpadding="6"><tr><th align="left">Setting</th><th align="left">Now</th><th align="left">Requested</th></tr>${rows}</table>${form}`,
+        );
+      }
+
+      if (a.kind === 'reply') {
+        const item = await one<{
+          platform: string;
+          kind: string;
+          author_name: string | null;
+          body: string;
+          rating: number | null;
+          classification: string;
+        }>(
+          deps.db,
+          'SELECT platform, kind, author_name, body, rating, classification FROM inbox_items WHERE id = $1 AND brand_id = $2',
+          [a.subject_id, a.brand_id],
+        );
+        const text = typeof a.payload.text === 'string' ? a.payload.text : '';
+        return page(
+          res,
+          200,
+          'Approve reply',
+          `<h1>Approve a reply for ${esc(brand.name)}</h1>
+      <p class="muted">${esc(item?.platform ?? '')} ${esc(item?.kind ?? '')}${item?.rating ? ` · ${'★'.repeat(item.rating)}${'☆'.repeat(5 - item.rating)}` : ''} · marked <b>${esc(item?.classification ?? '')}</b>. Requested by ${esc(a.requested_by)}.</p>
+      <p class="muted">${esc(item?.author_name ?? 'Someone')} wrote:</p><div class="box">${esc(item?.body ?? '')}</div>
+      <form method="post"><label class="muted" for="reply">Reply (you can edit it before approving)</label>
+      <textarea id="reply" name="reply_text" rows="6" maxlength="10000">${esc(text)}</textarea>${controls}</form>`,
         );
       }
 
@@ -136,7 +167,11 @@ export function approveRoutes(deps: Deps): Router {
       const blocks = targets
         .map(
           (t) =>
-            `<h3>${esc(t.platform)}${names.has(t.account_id) ? ` · ${esc(names.get(t.account_id)!)}` : ''}</h3>${settingsLine(t)}<div class="box">${esc(t.content.caption)}</div>${t.content.first_comment ? `<p class="muted">First comment:</p><div class="box">${esc(t.content.first_comment)}</div>` : ''}${platformNotice(t.platform)}`,
+            `<section class="target"><h3>${esc(t.platform)}${names.has(t.account_id) ? ` · ${esc(names.get(t.account_id)!)}` : ''}</h3>${settingsLine(t)}${
+              t.status === 'pending_approval'
+                ? `<label class="muted" for="c-${esc(t.id)}">Caption (you can edit it before approving)</label><textarea id="c-${esc(t.id)}" name="caption_${esc(t.id)}" rows="${Math.min(14, Math.max(4, Math.ceil(t.content.caption.length / 40)))}" maxlength="70000">${esc(t.content.caption)}</textarea>`
+                : `<div class="box">${esc(t.content.caption)}</div>`
+            }${t.content.first_comment ? `<p class="muted">First comment:</p><div class="box">${esc(t.content.first_comment)}</div>` : ''}${platformNotice(t.platform)}</section>`,
         )
         .join('');
       return page(
@@ -144,7 +179,7 @@ export function approveRoutes(deps: Deps): Router {
         200,
         'Approve post',
         `<h1>Approve post for ${esc(brand.name)}</h1>
-      <p>Scheduled: <b>${esc(when)}</b></p>${late}<p class="muted">Requested by ${esc(a.requested_by)}.</p>${images}${blocks}${form}`,
+      <p>Scheduled: <b>${esc(when)}</b></p>${late}<p class="muted">Requested by ${esc(a.requested_by)}.</p>${images}<form method="post">${blocks}${controls}</form>`,
       );
     }),
   );
@@ -164,6 +199,30 @@ export function approveRoutes(deps: Deps): Router {
       const decision = req.body?.decision === 'approve' ? 'approved' : 'rejected';
       const note = typeof req.body?.note === 'string' ? req.body.note.slice(0, 500) : null;
       const actor: Actor = { id: session.email, type: 'human', email: session.email };
+      const edits =
+        decision === 'approved' && a.kind === 'post'
+          ? await captionEdits(deps, a, req.body as Record<string, unknown>)
+          : { changes: [], problems: [] };
+      const replyText =
+        a.kind === 'reply'
+          ? typeof req.body?.reply_text === 'string' && req.body.reply_text.trim()
+            ? String(req.body.reply_text).replace(/\r\n?/g, '\n').trim()
+            : String(a.payload.text ?? '')
+          : '';
+      if (decision === 'approved' && a.kind === 'reply')
+        edits.problems.push(...(await replyProblems(deps, a, replyText)));
+      if (edits.problems.length) {
+        return page(
+          res,
+          422,
+          'Fix the caption',
+          `<h1>${a.kind === 'reply' ? 'The reply cannot be sent' : 'The edited caption cannot be published'}</h1><ul>${edits.problems
+            .map((p) => `<li>${esc(p)}</li>`)
+            .join(
+              '',
+            )}</ul><p>Nothing was approved. <a href="${esc(req.originalUrl)}">Go back to the post</a> and change the text.</p>`,
+        );
+      }
       const outcome = await tx(deps.db, async (c) => {
         const locked = await one<ApprovalRow>(
           c,
@@ -181,6 +240,39 @@ export function approveRoutes(deps: Deps): Router {
           [a.id, decision, session.email, deps.now(), note],
         );
         if (locked.kind === 'post') {
+          if (decision === 'approved' && edits.changes.length) {
+            for (const e of edits.changes) {
+              await c.query(
+                `UPDATE post_targets SET content = jsonb_set(content, '{caption}', to_jsonb($4::text)),
+                        caption_norm = $5, updated_at = now()
+                  WHERE id = $1 AND post_id = $2 AND brand_id = $3 AND status = 'pending_approval'`,
+                [
+                  e.targetId,
+                  locked.subject_id,
+                  locked.brand_id,
+                  e.after,
+                  normalizeCaption(e.after),
+                ],
+              );
+              // Keep it as the platform's override, so a later update_post keeps the human's words.
+              await c.query(
+                `UPDATE posts SET overrides = overrides || jsonb_build_object('per_platform',
+                   COALESCE(overrides->'per_platform', '{}'::jsonb) || jsonb_build_object($3::text,
+                     COALESCE(overrides->'per_platform'->$3, '{}'::jsonb) || jsonb_build_object('caption', $4::text)))
+                  WHERE id = $1 AND brand_id = $2`,
+                [locked.subject_id, locked.brand_id, e.platform, e.after],
+              );
+            }
+            await audit(c, {
+              brandId: locked.brand_id,
+              actor,
+              action: 'approval.caption_edited',
+              target: locked.subject_id!,
+              result: 'ok',
+              before: Object.fromEntries(edits.changes.map((e) => [e.platform, e.before])),
+              after: Object.fromEntries(edits.changes.map((e) => [e.platform, e.after])),
+            });
+          }
           if (decision === 'approved') {
             await c.query(
               `UPDATE post_targets SET status = 'scheduled', scheduled_at = GREATEST(scheduled_at, $3), next_attempt_at = GREATEST(scheduled_at, $3), updated_at = now()
@@ -198,6 +290,16 @@ export function approveRoutes(deps: Deps): Router {
             );
           }
           await refreshPostStatus(c, locked.brand_id, locked.subject_id!);
+        } else if (locked.kind === 'reply') {
+          await c.query(
+            decision === 'approved'
+              ? `UPDATE inbox_items SET status = 'reply_queued', draft_reply = $3, reply_attempts = 0,
+                        reply_next_at = NULL, reply_error = NULL, updated_at = now()
+                  WHERE id = $1 AND brand_id = $2 AND status = 'reply_pending_approval'`
+              : `UPDATE inbox_items SET status = 'open', needs_reply = true, approval_id = NULL, updated_at = now()
+                  WHERE id = $1 AND brand_id = $2 AND status = 'reply_pending_approval' AND $3::text IS NOT NULL`,
+            [locked.subject_id, locked.brand_id, replyText],
+          );
         } else if (decision === 'approved') {
           const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1 FOR UPDATE', [
             locked.brand_id,
@@ -221,6 +323,9 @@ export function approveRoutes(deps: Deps): Router {
           target: locked.subject_id ?? locked.brand_id,
           result: 'ok',
           detail: { decision, note },
+          ...(locked.kind === 'reply' && decision === 'approved'
+            ? { after: { reply: replyText } }
+            : {}),
           ...(locked.kind === 'policy'
             ? {
                 before: locked.payload.before,
@@ -230,22 +335,109 @@ export function approveRoutes(deps: Deps): Router {
         });
         return decision;
       });
-      if (outcome === 'approved' && a.kind === 'post') await deps.notifyDue?.();
+      if (outcome === 'approved' && a.kind !== 'policy') await deps.notifyDue?.();
       const msg =
         outcome === 'closed'
           ? 'This request was already decided or has expired.'
           : outcome === 'stale'
             ? 'The brand policy changed since this was requested, so nothing was applied. Ask Claude to request it again.'
             : outcome === 'approved'
-              ? a.kind === 'post'
-                ? 'Approved. The post will publish at its scheduled time.'
-                : 'Approved. The new policy is active.'
-              : 'Rejected. Nothing will be published or changed.';
+              ? a.kind === 'reply'
+                ? 'Approved. The reply will be sent within a minute.'
+                : a.kind === 'post'
+                  ? edits.changes.length
+                    ? 'Approved with your caption changes. The post will publish at its scheduled time.'
+                    : 'Approved. The post will publish at its scheduled time.'
+                  : 'Approved. The new policy is active.'
+              : a.kind === 'reply'
+                ? 'Rejected. The reply will not be sent; the comment stays in the inbox.'
+                : 'Rejected. Nothing will be published or changed.';
       page(res, 200, 'Done', `<h1>${esc(msg)}</h1><p class="muted">You can close this page.</p>`);
     }),
   );
 
   return r;
+}
+
+/** A reply approved on the page: within the platform's limit and free of banned words. */
+async function replyProblems(
+  deps: Deps,
+  a: Pick<ApprovalRow, 'brand_id' | 'subject_id'>,
+  text: string,
+): Promise<string[]> {
+  const item = await one<{ platform: string }>(
+    deps.db,
+    'SELECT platform FROM inbox_items WHERE id = $1 AND brand_id = $2',
+    [a.subject_id, a.brand_id],
+  );
+  const brand = (await one<BrandRow>(deps.db, 'SELECT * FROM brands WHERE id = $1', [a.brand_id]))!;
+  const problems: string[] = [];
+  if (!text) problems.push('The reply is empty.');
+  const max = REPLY_MAX[item?.platform ?? ''] ?? 2000;
+  if ([...text].length > max)
+    problems.push(`${item?.platform} accepts replies up to ${max} characters.`);
+  for (const w of findBannedWords(text, PolicySchema.parse(brand.policy).banned_words))
+    problems.push(`The reply contains the banned word "${w}".`);
+  return problems;
+}
+
+interface CaptionChange {
+  targetId: string;
+  platform: string;
+  before: string;
+  after: string;
+}
+
+/**
+ * Captions the approver changed on the page, checked like create_post would: the platform's
+ * rules (length, hashtags…) and the brand policy's banned words and required disclaimers.
+ */
+export async function captionEdits(
+  deps: Deps,
+  a: Pick<ApprovalRow, 'brand_id' | 'subject_id'>,
+  body: Record<string, unknown>,
+): Promise<{ changes: CaptionChange[]; problems: string[] }> {
+  const targets = await many<TargetRow>(
+    deps.db,
+    "SELECT * FROM post_targets WHERE post_id = $1 AND brand_id = $2 AND status = 'pending_approval'",
+    [a.subject_id, a.brand_id],
+  );
+  const changes: CaptionChange[] = [];
+  for (const t of targets) {
+    const raw = body[`caption_${t.id}`];
+    if (typeof raw !== 'string') continue;
+    const after = raw.replace(/\r\n?/g, '\n');
+    if (after !== t.content.caption)
+      changes.push({ targetId: t.id, platform: t.platform, before: t.content.caption, after });
+  }
+  if (!changes.length) return { changes, problems: [] };
+  const brand = (await one<BrandRow>(deps.db, 'SELECT * FROM brands WHERE id = $1', [a.brand_id]))!;
+  const policy = PolicySchema.parse(brand.policy);
+  const post = await one<{ media_ids: string[] }>(
+    deps.db,
+    'SELECT media_ids FROM posts WHERE id = $1 AND brand_id = $2',
+    [a.subject_id, a.brand_id],
+  );
+  const media = (await requireMedia(deps, a.brand_id, post?.media_ids ?? [])).map((m) => ({
+    id: m.id,
+    kind: m.kind,
+    mime: m.mime,
+    width: m.width,
+    height: m.height,
+    bytes: Number(m.bytes),
+    durationMs: m.duration_ms,
+  }));
+  const problems: string[] = [];
+  for (const ch of changes) {
+    const t = targets.find((x) => x.id === ch.targetId)!;
+    for (const i of validateForPlatform(t.platform, { ...t.content, caption: ch.after }, media))
+      if (i.severity === 'error') problems.push(`${t.platform}: ${i.message}`);
+    for (const w of findBannedWords(ch.after, policy.banned_words))
+      problems.push(`${t.platform}: the caption contains the banned word "${w}".`);
+    for (const d of missingDisclaimers(ch.after, policy.required_disclaimers))
+      problems.push(`${t.platform}: the required disclaimer is missing: "${d}".`);
+  }
+  return { changes, problems };
 }
 
 const PRIVACY_LABEL: Record<string, string> = {

@@ -11,6 +11,8 @@ import { withScope } from '../src/db/scope.js';
 import { Encryptor } from '../src/lib/crypto.js';
 import { createLogger } from '../src/lib/logger.js';
 import { MemoryStorage } from '../src/media/storage.js';
+import { buildEngagement } from '../src/engagement/registry.js';
+import { MockEngagement } from '../src/engagement/mock.js';
 
 export const TEST_KEY = randomBytes(32).toString('base64');
 
@@ -79,6 +81,8 @@ export interface TestDeps extends Deps {
   close: () => Promise<void>;
   storage: MemoryStorage;
   mock: MockAdapter;
+  /** In-memory comments and reviews for the mock platform. */
+  mockEngagement: MockEngagement;
   clock: { now: Date };
 }
 
@@ -91,17 +95,22 @@ export async function makeDeps(
   const mock = new MockAdapter(cfg.PUBLIC_BASE_URL);
   const registry = opts.registry ?? new AdapterRegistry();
   if (!opts.registry) registry.register(mock);
+  const fetchFn: FetchFn =
+    opts.fetchFn ??
+    (async () => {
+      throw new Error('Unexpected network call in test');
+    });
+  const engagement = buildEngagement(cfg, fetchFn);
+  const mockEngagement = new MockEngagement();
+  engagement.set('mock', mockEngagement);
   const base: Deps = {
+    engagement,
     cfg,
     db: pools.app,
     enc: new Encryptor(cfg.ENCRYPTION_KEYS, cfg.ENCRYPTION_ACTIVE_KEY_ID),
     log: createLogger('silent'),
     storage: new MemoryStorage(),
-    fetchFn:
-      opts.fetchFn ??
-      (async () => {
-        throw new Error('Unexpected network call in test');
-      }),
+    fetchFn,
     adapters: registry,
     now: () => clock.now,
   };
@@ -114,6 +123,7 @@ export async function makeDeps(
       await Promise.all([pools.app.end(), pools.worker.end(), pools.owner.end()]);
     },
     mock,
+    mockEngagement,
     clock,
   };
 }

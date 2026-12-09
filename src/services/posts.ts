@@ -89,6 +89,12 @@ const postFields = {
   first_comment: z.string().max(8000),
   alt_text: z.string().max(1000),
   when: WhenSchema,
+  category: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,39}$/, 'lower_snake_case, up to 40 characters')
+    .describe(
+      'Content category for content_mix_report, e.g. educational, project_showcase, offer, behind_the_scenes, testimonial, tips, announcement.',
+    ),
 };
 
 export const PostSpecSchema = z.object({
@@ -100,6 +106,7 @@ export const PostSpecSchema = z.object({
   first_comment: postFields.first_comment.optional(),
   alt_text: postFields.alt_text.optional(),
   when: postFields.when.default({ type: 'draft' }),
+  category: postFields.category.optional(),
 });
 export type PostSpec = z.infer<typeof PostSpecSchema>;
 
@@ -129,6 +136,7 @@ interface PostRow {
   idempotency_key: string | null;
   request_hash: string | null;
   approval_id: string | null;
+  category: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -174,7 +182,7 @@ export interface TargetContentStored {
 
 // ---------------- planning ----------------
 
-const LIVE_STATUSES = [
+export const LIVE_STATUSES = [
   'pending_approval',
   'scheduled',
   'publishing',
@@ -267,6 +275,11 @@ function contentFor(spec: PostSpec, platform: string, kitHashtags: string[]): Ta
   return c;
 }
 
+/** Perceptual hashes of a target's images (videos and not-yet-hashed images have none). */
+function phashesOf(media: ReadonlyArray<{ phash: string | null }>): string[] {
+  return media.flatMap((m) => (m.phash ? [m.phash] : []));
+}
+
 async function existingTargets(
   c: pg.PoolClient,
   brandId: string,
@@ -279,9 +292,10 @@ async function existingTargets(
     scheduled_at: Date;
     caption_norm: string;
     media_hashes: string[];
+    media_phashes: string[];
   }>(
     c,
-    `SELECT post_id, platform, scheduled_at, caption_norm, media_hashes FROM post_targets
+    `SELECT post_id, platform, scheduled_at, caption_norm, media_hashes, media_phashes FROM post_targets
      WHERE brand_id = $1 AND status = ANY($2::text[]) AND scheduled_at BETWEEN $3 AND $4`,
     [brandId, LIVE_STATUSES, from, to],
   );
@@ -291,6 +305,7 @@ async function existingTargets(
     scheduledAt: r.scheduled_at,
     captionNorm: r.caption_norm,
     mediaHashes: r.media_hashes,
+    mediaPhashes: r.media_phashes,
   }));
 }
 
@@ -364,6 +379,7 @@ async function plan(
         (x): x is string => Boolean(x),
       ),
       mediaHashes: t.media.map((m) => m.sha256),
+      mediaPhashes: phashesOf(t.media),
     })),
     existing: around,
     ...(ignorePostId ? { ignorePostId } : {}),
@@ -439,6 +455,7 @@ export async function postView(
     ...(url ? { approval_url: url } : {}),
     caption: post.caption.length > 280 ? `${post.caption.slice(0, 280)}…` : post.caption,
     media_ids: post.media_ids,
+    ...(post.category ? { category: post.category } : {}),
     targets: targets.map((t) => ({
       target_id: t.id,
       platform: t.platform,
@@ -641,8 +658,8 @@ export async function createPost(
               : 'draft';
         const post = (await one<PostRow>(
           c,
-          `INSERT INTO posts (brand_id, status, caption, media_ids, overrides, when_spec, scheduled_at, created_by, idempotency_key, request_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+          `INSERT INTO posts (brand_id, status, caption, media_ids, overrides, when_spec, scheduled_at, created_by, idempotency_key, request_hash, category)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
           [
             brand.id,
             status,
@@ -660,6 +677,7 @@ export async function createPost(
             caller.actor.email ? `${caller.actor.id} (${caller.actor.email})` : caller.actor.id,
             input.idempotency_key ?? null,
             hash,
+            input.category ?? null,
           ],
         ))!;
         const targets = await insertTargets(c, post, p, status);
@@ -727,8 +745,8 @@ async function insertTargets(
   for (const t of p.targets) {
     const row = await one<TargetRow>(
       c,
-      `INSERT INTO post_targets (post_id, brand_id, account_id, platform, status, content, caption_norm, media_hashes, scheduled_at, next_attempt_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+      `INSERT INTO post_targets (post_id, brand_id, account_id, platform, status, content, caption_norm, media_hashes, scheduled_at, next_attempt_at, media_phashes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING *`,
       [
         post.id,
         post.brand_id,
@@ -740,6 +758,7 @@ async function insertTargets(
         t.media.map((m) => m.sha256),
         p.scheduledAt,
         status === 'scheduled' ? p.scheduledAt : null,
+        phashesOf(t.media),
       ],
     );
     out.push(row!);
@@ -812,6 +831,7 @@ export async function updatePost(
         first_comment: input.first_comment ?? o.first_comment,
         alt_text: input.alt_text ?? o.alt_text,
         when: input.when ?? post.when_spec,
+        category: input.category ?? post.category ?? undefined,
       });
       const p = await plan(deps, c, brand, spec, post.id);
       const blocking = blockingIssues(p);
@@ -857,7 +877,7 @@ export async function updatePost(
       ]);
       const updated = (await one<PostRow>(
         c,
-        `UPDATE posts SET status = $3, caption = $4, media_ids = $5, overrides = $6, when_spec = $7, scheduled_at = $8, approval_id = NULL, updated_at = now()
+        `UPDATE posts SET status = $3, caption = $4, media_ids = $5, overrides = $6, when_spec = $7, scheduled_at = $8, category = $9, approval_id = NULL, updated_at = now()
          WHERE brand_id = $1 AND id = $2 RETURNING *`,
         [
           brand.id,
@@ -874,6 +894,7 @@ export async function updatePost(
           }),
           JSON.stringify(spec.when),
           p.scheduledAt,
+          spec.category ?? null,
         ],
       ))!;
       const newTargets = await insertTargets(c, updated, p, status);

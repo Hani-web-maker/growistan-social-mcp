@@ -36,7 +36,7 @@ const SYSTEM = { id: 'system:connect', type: 'system' as const };
  */
 export function connectRoutes(deps: Deps): Router {
   const r = express.Router();
-  r.use(express.urlencoded({ extended: false, limit: '50kb' }));
+  r.use('/connect', express.urlencoded({ extended: false, limit: '50kb' }));
   const base = deps.cfg.PUBLIC_BASE_URL;
   const cb = {
     facebook: `${base}/connect/meta/callback`,

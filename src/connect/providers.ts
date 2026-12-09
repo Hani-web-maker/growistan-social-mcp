@@ -571,6 +571,9 @@ export const THREADS_SCOPES = [
   'threads_content_publish',
   'threads_manage_insights',
   'threads_delete',
+  // Read and hide replies, and answer them (engagement inbox, #35).
+  'threads_read_replies',
+  'threads_manage_replies',
 ];
 export const THREADS_GRAPH = 'https://graph.threads.com';
 
