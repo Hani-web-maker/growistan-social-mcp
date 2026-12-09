@@ -53,6 +53,12 @@ export interface PublishContent {
   alt_text?: string;
   /** Video format ("feed", "reel", "carousel_item") the media was rendered for. */
   format?: string;
+  /** TikTok / YouTube visibility chosen for the post (TikTok has no default). */
+  privacy?: 'public' | 'followers' | 'friends' | 'private' | 'unlisted';
+  /** TikTok interactions to allow (all off unless set). */
+  interactions?: { comments?: boolean; duet?: boolean; stitch?: boolean };
+  /** Google Business Profile call-to-action button. */
+  call_to_action?: string;
 }
 
 export interface PublishRequest {

@@ -15,6 +15,7 @@ import {
   type PublishMediaItem,
   type PublishRequest,
   type PublishResult,
+  type PublishContent,
 } from '../adapters/types.js';
 import type { Actor } from '../domain.js';
 import type { Alerter } from '../lib/alerts.js';
@@ -163,6 +164,11 @@ export class Publisher {
         ...(t.content.link ? { link: t.content.link } : {}),
         ...(t.content.first_comment ? { first_comment: t.content.first_comment } : {}),
         ...(t.content.alt_text ? { alt_text: t.content.alt_text } : {}),
+        ...(t.content.privacy
+          ? { privacy: t.content.privacy as NonNullable<PublishContent['privacy']> }
+          : {}),
+        ...(t.content.interactions ? { interactions: t.content.interactions } : {}),
+        ...(t.content.call_to_action ? { call_to_action: t.content.call_to_action } : {}),
         ...(items[0]?.kind === 'video'
           ? { format: videoRulesForPost(t.platform, t.content.format, items.length).format }
           : {}),

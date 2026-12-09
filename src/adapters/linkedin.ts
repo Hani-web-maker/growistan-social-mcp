@@ -62,7 +62,7 @@ export function toLittleText(text: string): string {
 }
 
 export class LinkedInAdapter implements PlatformAdapter {
-  readonly platform = 'linkedin';
+  readonly platform: string = 'linkedin';
   readonly capabilities: AdapterCapabilities = {
     delete: { supported: true },
     metrics: {
@@ -75,11 +75,17 @@ export class LinkedInAdapter implements PlatformAdapter {
   };
 
   constructor(
-    private readonly apiVersion: string,
-    private readonly fetchFn: FetchFn,
+    protected readonly apiVersion: string,
+    protected readonly fetchFn: FetchFn,
   ) {}
 
-  private headers(token: string): Record<string, string> {
+  /** What to tell Claude when the token is refused. */
+  protected reconnectFix =
+    'Reconnect LinkedIn (member tokens last ~60 days): get_connect_link with platform="linkedin".';
+  protected permissionFix =
+    'The LinkedIn app lacks "Share on LinkedIn" (w_member_social), or the member revoked it. Reconnect.';
+
+  protected headers(token: string): Record<string, string> {
     return {
       Authorization: `Bearer ${token}`,
       'LinkedIn-Version': this.apiVersion,
@@ -88,16 +94,12 @@ export class LinkedInAdapter implements PlatformAdapter {
     };
   }
 
-  private fail(status: number, body: Record<string, unknown>, what: string): AdapterError {
+  protected fail(status: number, body: Record<string, unknown>, what: string): AdapterError {
     const detail = String(body.message ?? body.raw ?? `HTTP ${status}`);
     let kind = httpKind(status);
     let fix = 'Will retry automatically.';
-    if (kind === 'auth')
-      fix =
-        'Reconnect LinkedIn (member tokens last ~60 days): get_connect_link with platform="linkedin".';
-    if (kind === 'permission')
-      fix =
-        'The LinkedIn app lacks "Share on LinkedIn" (w_member_social), or the member revoked it. Reconnect.';
+    if (kind === 'auth') fix = this.reconnectFix;
+    if (kind === 'permission') fix = this.permissionFix;
     if (kind === 'invalid') fix = 'LinkedIn rejected the post content. Fix it and retry_post.';
     if (status === 426 || /version/i.test(detail)) {
       kind = 'invalid';
@@ -386,7 +388,7 @@ export class LinkedInAdapter implements PlatformAdapter {
     return this.finish(req, urn);
   }
 
-  private async finish(req: PublishRequest, urn: string): Promise<PublishResult> {
+  protected async finish(req: PublishRequest, urn: string): Promise<PublishResult> {
     const warnings: string[] = [];
     if (req.content.first_comment && !req.checkpoint.first_comment_done) {
       try {
