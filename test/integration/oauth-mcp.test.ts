@@ -35,15 +35,14 @@ beforeAll(async () => {
   await new Promise<void>((resolve) => {
     server = app.listen(port, () => resolve());
   });
-  await deps.db.query('INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)', [
-    sha256Hex(SESSION),
-    'approver@example.com',
-    new Date(Date.now() + 3_600_000),
-  ]);
+  await deps.owner.query(
+    'INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)',
+    [sha256Hex(SESSION), 'approver@example.com', new Date(Date.now() + 3_600_000)],
+  );
 });
 afterAll(async () => {
   await new Promise((r) => server.close(r));
-  await deps.db.end();
+  await deps.close();
 });
 
 const form = (o: Record<string, string>) => ({
@@ -200,6 +199,82 @@ describe('OAuth 2.1', () => {
     const c = await fetch(`${base}${a.headers.get('location')}`, { redirect: 'manual' });
     expect(c.status).toBe(302);
     expect(c.headers.get('location')).toMatch(/^\/auth\/google\/start\?next=/);
+  });
+
+  it('shows an expired page for an unknown request, and refuses a consent posted twice', async () => {
+    const gone = await fetch(`${base}/oauth/consent?req=req_unknown`, {
+      headers: { cookie: `gsm_sess=${SESSION}` },
+    });
+    expect(gone.status).toBe(400);
+    expect(await gone.text()).toContain('expired');
+    const clientId = await register();
+    const q = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      code_challenge: 'a'.repeat(43),
+      code_challenge_method: 'S256',
+      state: 'st1',
+    });
+    const a = await fetch(`${base}/authorize?${q}`, { redirect: 'manual' });
+    const consentPath = a.headers.get('location')!;
+    const html = await (
+      await fetch(`${base}${consentPath}`, { headers: { cookie: `gsm_sess=${SESSION}` } })
+    ).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)![1]!;
+    const reqId = new URL(consentPath, base).searchParams.get('req')!;
+    const post = () =>
+      fetch(`${base}/oauth/consent`, {
+        ...form({ req: reqId, csrf, decision: 'deny' }),
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: `gsm_sess=${SESSION}`,
+        },
+      });
+    // Deny: back to the client with access_denied and its state, no code.
+    const denied = await post();
+    expect(denied.status).toBe(302);
+    const back = new URL(denied.headers.get('location')!);
+    expect(back.searchParams.get('error')).toBe('access_denied');
+    expect(back.searchParams.get('state')).toBe('st1');
+    expect(back.searchParams.has('code')).toBe(false);
+    // The request was consumed: a second post is refused.
+    const twice = await post();
+    expect(twice.status).toBe(400);
+  });
+
+  it('a denied request without a client state returns only the error', async () => {
+    const clientId = await register();
+    const q = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      code_challenge: 'a'.repeat(43),
+      code_challenge_method: 'S256',
+    });
+    const a = await fetch(`${base}/authorize?${q}`, { redirect: 'manual' });
+    const consentPath = a.headers.get('location')!;
+    const html = await (
+      await fetch(`${base}${consentPath}`, { headers: { cookie: `gsm_sess=${SESSION}` } })
+    ).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(html)![1]!;
+    const r = await fetch(`${base}/oauth/consent`, {
+      ...form({ req: new URL(consentPath, base).searchParams.get('req')!, csrf }),
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        cookie: `gsm_sess=${SESSION}`,
+      },
+    });
+    const back = new URL(r.headers.get('location')!);
+    expect(back.searchParams.get('error')).toBe('access_denied');
+    expect(back.searchParams.has('state')).toBe(false);
+    // A post with no body at all is refused before anything is read.
+    const empty = await fetch(`${base}/oauth/consent`, {
+      method: 'POST',
+      headers: { cookie: `gsm_sess=${SESSION}` },
+      redirect: 'manual',
+    });
+    expect(empty.status).toBe(403);
   });
 
   it('rejects consent with a wrong CSRF token', async () => {
@@ -472,7 +547,7 @@ describe('MCP end to end (official client)', () => {
       when: { type: 'now' },
     });
     expect(post.status).toBe('scheduled');
-    await new Publisher(deps, async () => undefined).tick();
+    await new Publisher(deps.worker, async () => undefined).tick();
     const got = await call('get_post', { post_id: post.post_id });
     expect(got.status).toBe('published');
     const targets = got.targets as Array<{ status: string; url: string }>;

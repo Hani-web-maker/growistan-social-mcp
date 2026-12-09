@@ -58,7 +58,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await client.close();
-  await deps.db.end();
+  await deps.close();
 });
 
 describe('brands, accounts, media', () => {
@@ -145,7 +145,7 @@ describe('posting tools', () => {
       when: { type: 'draft' },
     });
     expect(JSON.stringify(v.body)).toMatch(/63206|63,206|caption/i);
-    const n = await deps.db.query('SELECT count(*)::int AS n FROM posts');
+    const n = await deps.owner.query('SELECT count(*)::int AS n FROM posts');
     expect(n.rows[0].n).toBe(0);
   });
 
@@ -187,7 +187,10 @@ describe('posting tools', () => {
     await (
       await import('../../src/worker/publisher.js')
     ).Publisher.prototype.tick.call(
-      new (await import('../../src/worker/publisher.js')).Publisher(deps, async () => undefined),
+      new (await import('../../src/worker/publisher.js')).Publisher(
+        deps.worker,
+        async () => undefined,
+      ),
     );
     const g = await call('get_post', { post_id: c.body.post_id });
     expect(g.body.targets[0].status).toBe('failed');
@@ -240,7 +243,7 @@ describe('control tools', () => {
       when: { type: 'now' },
     });
     expect(blocked.error).toBe(true);
-    await setGlobalKill(deps.db, false, 'test', 'reset');
+    await setGlobalKill(deps.owner, false, 'test', 'reset');
   });
 
   it('returns the activity log with pagination and validates times', async () => {
@@ -262,6 +265,30 @@ describe('control tools', () => {
   it('rejects invalid tool input with a schema error', async () => {
     const r = await call('get_post', { post_id: 'not-a-uuid' });
     expect(r.error).toBe(true);
+  });
+});
+
+describe('get_platform_rules', () => {
+  it('returns the compact rules with API access per platform', async () => {
+    const all = await call('get_platform_rules');
+    expect(all.error).toBe(false);
+    const names = all.body.platforms.map((p: { platform: string }) => p.platform);
+    expect(names).toEqual(expect.arrayContaining(['facebook', 'instagram', 'linkedin']));
+    expect(names).not.toContain('mock');
+    const ig = (await call('get_platform_rules', { platforms: ['instagram'] })).body.platforms[0];
+    expect(ig).toMatchObject({
+      platform: 'instagram',
+      carousel_max: 20,
+      access: 'development',
+      issue_url: expect.stringMatching(/\/issues\/1$/),
+      go_live: 'META_APP_REVIEW=approved',
+    });
+    expect(ig.access_notice).toMatch(/Development mode/);
+    const li = (await call('get_platform_rules', { platforms: ['linkedin'] })).body.platforms[0];
+    expect(li).toMatchObject({ access: 'live' });
+    expect(li.issue_url).toBeUndefined();
+    const bad = await call('get_platform_rules', { platforms: ['myspace'] });
+    expect(bad).toMatchObject({ error: true, body: { error: 'platform_unsupported' } });
   });
 });
 
@@ -304,8 +331,8 @@ describe('worker loop and maintenance', () => {
     });
     expect(c.error, JSON.stringify(c.body)).toBe(false);
     const ctrl = new AbortController();
-    const done = runWorker(deps, async () => undefined, ctrl.signal);
-    await deps.db.query(`NOTIFY ${DUE_CHANNEL}`);
+    const done = runWorker(deps.worker, async () => undefined, ctrl.signal);
+    await deps.owner.query(`NOTIFY ${DUE_CHANNEL}`);
     let status = '';
     for (let i = 0; i < 50 && status !== 'published'; i += 1) {
       await new Promise((r) => setTimeout(r, 50));
@@ -323,14 +350,14 @@ describe('worker loop and maintenance', () => {
     };
     const bad = await seedAccount(deps, brandId, 'facebook', 'PAGE_BAD');
     const li = await seedAccount(deps, brandId, 'linkedin', 'urn:li:person:x');
-    await deps.db.query(
+    await deps.owner.query(
       "UPDATE accounts SET token_expires_at = now() - interval '1 day' WHERE id = $1",
       [li],
     );
     deps.clock.now = new Date();
-    const n = await checkAccounts(deps, alert);
+    const n = await checkAccounts(deps.worker, alert);
     expect(n).toBeGreaterThanOrEqual(2);
-    const rows = await deps.db.query('SELECT id, status FROM accounts WHERE brand_id = $1', [
+    const rows = await deps.owner.query('SELECT id, status FROM accounts WHERE brand_id = $1', [
       brandId,
     ]);
     const status = Object.fromEntries(rows.rows.map((r) => [r.id, r.status]));
@@ -339,8 +366,8 @@ describe('worker loop and maintenance', () => {
     expect(alerts).toEqual(
       expect.arrayContaining(['linkedin token expired', 'facebook account needs reconnect']),
     );
-    expect(await checkAccounts(deps, alert)).toBe(0); // checked once a day
-    await cleanup(deps);
+    expect(await checkAccounts(deps.worker, alert)).toBe(0); // checked once a day
+    await cleanup(deps.worker);
   });
 
   it('logs alerts when no SMTP is configured', async () => {

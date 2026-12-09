@@ -2,6 +2,7 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { Caller, Deps } from '../context.js';
+import { scrubSecrets } from '../lib/secrets.js';
 import {
   audit,
   findBrand,
@@ -12,10 +13,14 @@ import {
   setGlobalKill,
   withIdempotency,
 } from '../db/repo.js';
+import { asActor } from '../db/scope.js';
 import { sha256Hex, stableStringify } from '../lib/crypto.js';
 import { ToolError } from '../lib/errors.js';
+import { deletePublishedPost } from '../services/delete.js';
+import { getPostMetrics } from '../services/metrics.js';
 import { formatLocal } from '../lib/time.js';
-import { PolicySchema } from '../policy/schema.js';
+import { PolicyPatchSchema } from '../policy/schema.js';
+import { platformAccess } from '../rules/access.js';
 import { compactRules, RULES, RULES_VERSION } from '../rules/platforms.js';
 import { createConnectLink, listAccountsView } from '../services/accounts.js';
 import {
@@ -66,11 +71,14 @@ const idem = z
 type Handler<S extends z.ZodTypeAny> = (args: z.infer<S>, caller: Caller) => Promise<unknown>;
 
 function ok(result: unknown): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+  return { content: [{ type: 'text', text: scrubSecrets(JSON.stringify(result)) }] };
 }
 
 function fail(err: ToolError): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: JSON.stringify(err.toJSON()) }] };
+  return {
+    isError: true,
+    content: [{ type: 'text', text: scrubSecrets(JSON.stringify(err.toJSON())) }],
+  };
 }
 
 export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
@@ -90,7 +98,11 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       name,
       {
         description,
-        inputSchema: schema,
+        // Every write tool takes an idempotency_key (the server dedupes; see withIdempotency).
+        inputSchema:
+          hints.readOnly || 'idempotency_key' in schema.shape
+            ? schema
+            : schema.extend({ idempotency_key: idem }),
         annotations: {
           readOnlyHint: hints.readOnly ?? false,
           destructiveHint: hints.destructive ?? false,
@@ -98,49 +110,51 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
           openWorldHint: !hints.readOnly,
         },
       },
-      (async (args: z.infer<S>) => {
-        const log = deps.log.child({
-          tool: name,
-          req: caller.actor.requestId,
-          client: caller.actor.id,
-        });
-        try {
-          const a = args as Record<string, unknown>;
-          const key =
-            typeof a.idempotency_key === 'string' && name !== 'create_post' && !a.dry_run
-              ? a.idempotency_key
-              : undefined;
-          if (key) {
-            const { result, replayed } = await withIdempotency(
-              deps.db,
-              `${name}:${caller.actor.id}`,
-              key,
-              sha256Hex(stableStringify(a)),
-              () => handler(args, caller),
-            );
-            return ok(replayed ? { ...(result as object), idempotent_replay: true } : result);
-          }
-          return ok(await handler(args, caller));
-        } catch (err) {
-          if (err instanceof ToolError) return fail(err);
-          if (err instanceof IdempotencyConflict)
+      (async (args: z.infer<S>) =>
+        // Every tool call runs in its own RLS scope as the signed-in person.
+        asActor(caller.actor, async () => {
+          const log = deps.log.child({
+            tool: name,
+            req: caller.actor.requestId,
+            client: caller.actor.id,
+          });
+          try {
+            const a = args as Record<string, unknown>;
+            const key =
+              typeof a.idempotency_key === 'string' && name !== 'create_post' && !a.dry_run
+                ? a.idempotency_key
+                : undefined;
+            if (key) {
+              const { result, replayed } = await withIdempotency(
+                deps.db,
+                `${name}:${caller.actor.id}`,
+                key,
+                sha256Hex(stableStringify(a)),
+                () => handler(args, caller),
+              );
+              return ok(replayed ? { ...(result as object), idempotent_replay: true } : result);
+            }
+            return ok(await handler(args, caller));
+          } catch (err) {
+            if (err instanceof ToolError) return fail(err);
+            if (err instanceof IdempotencyConflict)
+              return fail(
+                new ToolError(
+                  'idempotency_conflict',
+                  err.message,
+                  'Use a new idempotency_key for a different action.',
+                ),
+              );
+            log.error({ err }, 'tool failed');
             return fail(
               new ToolError(
-                'idempotency_conflict',
-                err.message,
-                'Use a new idempotency_key for a different action.',
+                'internal_error',
+                `Something went wrong on the server (request ${caller.actor.requestId ?? 'n/a'}).`,
+                'Try again in a minute; if it repeats, tell a Growistan admin and quote the request id.',
               ),
             );
-          log.error({ err }, 'tool failed');
-          return fail(
-            new ToolError(
-              'internal_error',
-              `Something went wrong on the server (request ${caller.actor.requestId ?? 'n/a'}).`,
-              'Try again in a minute; if it repeats, tell a Growistan admin and quote the request id.',
-            ),
-          );
-        }
-      }) as never,
+          }
+        })) as never,
     );
   }
 
@@ -222,7 +236,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
 
   tool(
     'prepare_media',
-    'Create the platform-ready version of a media item (crop to allowed aspect ratio, resize, convert to JPEG, compress) and return a preview URL per platform, plus anything that cannot be fixed. Publishing does this automatically; call it to preview crops.',
+    'Create the platform-ready version of a media item and return a preview URL per platform, plus anything that cannot be fixed. Images: crop to an allowed aspect ratio, resize, JPEG, compress (instant). Videos: H.264/AAC MP4 re-encode, crop, scale, frame rate, loudness normalised to -14 LUFS, cover frame; this runs in the background, so the first call returns status "processing": call again after a minute. Publishing does this automatically.',
     z.object({
       brand: brandArg,
       media_id: z.string().uuid(),
@@ -230,9 +244,40 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
         .array(z.enum(['facebook', 'instagram', 'linkedin']))
         .min(1)
         .max(3),
+      format: z
+        .enum(['feed', 'reel'])
+        .optional()
+        .describe(
+          'Videos only: "reel" or "feed" (default: each platform\'s default, see get_platform_rules).',
+        ),
     }),
     { idempotent: true },
     (a) => prepareMedia(deps, caller, a),
+  );
+
+  tool(
+    'get_platform_rules',
+    'Posting rules per platform (caption and hashtag limits, image and carousel limits, video formats with duration, ratio and size) and where the platform stands with its API approval: access is live, development (works with the platform limits named in access_notice), awaiting_api_approval (nothing can be sent yet; drafts only; issue_url has the checklist) or disabled. The full rules with sources are the rules://platforms resource.',
+    z.object({
+      platforms: z
+        .array(z.string().min(1).max(40))
+        .max(20)
+        .optional()
+        .describe('Default: every platform this server knows.'),
+    }),
+    { readOnly: true },
+    async (a) => ({
+      rules_version: RULES_VERSION,
+      platforms: (a.platforms ?? Object.keys(RULES).filter((p) => p !== 'mock')).map((p) => {
+        if (!RULES[p])
+          throw new ToolError(
+            'platform_unsupported',
+            `Unknown platform "${p}".`,
+            `Use one of: ${Object.keys(RULES).join(', ')}.`,
+          );
+        return { ...compactRules(p), ...platformAccess(deps.cfg, p) };
+      }),
+    }),
   );
 
   // ---------------- posting ----------------
@@ -273,6 +318,33 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     }),
     { destructive: true, idempotent: true },
     (a) => cancelPost(deps, caller, a.post_id, a.reason),
+  );
+
+  tool(
+    'delete_published_post',
+    'Remove a published post from the platforms (all, or the listed ones). Gated: the brand policy must allow it (can_delete, off by default), and you must pass confirm exactly as "DELETE <post_id>" after the user has agreed. Platforms that cannot delete through their API return not_supported_by_platform with a doc link. dry_run shows what would happen.',
+    z.object({
+      brand: brandArg,
+      post_id: z.string().uuid(),
+      platforms: z.array(z.string().min(1).max(40)).max(20).optional(),
+      confirm: z
+        .string()
+        .max(60)
+        .optional()
+        .describe('Exactly "DELETE <post_id>", typed after the user confirmed.'),
+      reason: z.string().max(500).optional(),
+      dry_run: z.boolean().optional(),
+    }),
+    { destructive: true, idempotent: true },
+    (a) => deletePublishedPost(deps, caller, a),
+  );
+
+  tool(
+    'get_metrics',
+    'Performance of a published post per platform: readings taken 1 hour, 24 hours and 7 days after it went live (views, reach, reactions, comments, shares, saves, clicks where the platform reports them, plus the raw platform metrics). live:true also reads the current numbers now. Platforms without an analytics API say not_supported_by_platform with a doc link.',
+    z.object({ post_id: z.string().uuid(), live: z.boolean().optional() }),
+    { readOnly: true },
+    (a) => getPostMetrics(deps, caller, a),
   );
 
   tool(
@@ -321,7 +393,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'Change brand policy fields. Tightening (fewer posts, more banned words, less autonomy) applies at once. Loosening (more autonomy, higher caps, can_delete…) is NOT applied: it returns an approval_url for a human.',
     z.object({
       brand: brandArg,
-      policy: PolicySchema.partial(),
+      policy: PolicyPatchSchema,
       dry_run: z.boolean().optional(),
       idempotency_key: idem,
     }),
@@ -450,11 +522,13 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
     'brand-kit',
     new ResourceTemplate('brand://{slug}/kit', {
       list: async () => ({
-        resources: (await listBrands(deps.db, caller.brandAccess)).map((b) => ({
-          uri: `brand://${b.slug}/kit`,
-          name: `${b.name} brand kit`,
-          mimeType: 'application/json',
-        })),
+        resources: (await asActor(caller.actor, () => listBrands(deps.db, caller.brandAccess))).map(
+          (b) => ({
+            uri: `brand://${b.slug}/kit`,
+            name: `${b.name} brand kit`,
+            mimeType: 'application/json',
+          }),
+        ),
       }),
     }),
     {
@@ -463,7 +537,7 @@ export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
       mimeType: 'application/json',
     },
     async (uri, vars) => {
-      const b = await findBrand(deps.db, String(vars.slug));
+      const b = await asActor(caller.actor, () => findBrand(deps.db, String(vars.slug)));
       if (!b || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(b.id)))
         throw new Error('Brand not found');
       return {

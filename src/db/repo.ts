@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import type { Actor } from '../domain.js';
 import type { Db, DbClient } from './pool.js';
+import { inOneTransaction } from './scope.js';
 
 /**
  * Small, explicit SQL helpers. Tenant isolation rule: every function that touches a
@@ -35,6 +36,7 @@ export interface AccountRow {
   token_ciphertext: string | null;
   token_expires_at: Date | null;
   refresh_ciphertext: string | null;
+  expiry_warned_at: Date | null;
   refresh_expires_at: Date | null;
   scopes: string[];
   meta: Record<string, unknown>;
@@ -211,9 +213,14 @@ export function listAudit(
 // ---------- idempotency (generic, for write tools other than create_post) ----------
 
 /**
- * Run `fn` at most once per (scope, key). A replay with the same request returns the stored
- * response; a replay with a different request is an error. Concurrent duplicates serialise on
- * the primary key: the second waits for the first transaction, then replays.
+ * Run `fn` at most once per (scope, key). The key row, every database write `fn` makes (through
+ * any connection in this async context) and the stored response commit in ONE transaction, so a
+ * crash at any point leaves either nothing or everything (issue #19). A replay with the same
+ * request returns the stored response; a different request is an error. Concurrent duplicates
+ * serialise on the primary key: the second waits for the first transaction, then replays.
+ *
+ * Effects outside the database (object storage) must be idempotent by themselves: media and
+ * renditions are keyed by content hash, so a re-run after a crash rewrites the same objects.
  */
 export async function withIdempotency<T>(
   db: Db,
@@ -222,9 +229,7 @@ export async function withIdempotency<T>(
   requestHash: string,
   fn: (c: pg.PoolClient) => Promise<T>,
 ): Promise<{ result: T; replayed: boolean }> {
-  const client = await db.connect();
-  try {
-    await client.query('BEGIN');
+  return inOneTransaction(db, async (client) => {
     if (key) {
       const ins = await client.query(
         `INSERT INTO idempotency_keys (scope, key, request_hash) VALUES ($1, $2, $3)
@@ -237,7 +242,6 @@ export async function withIdempotency<T>(
           'SELECT request_hash, response FROM idempotency_keys WHERE scope = $1 AND key = $2',
           [scope, key],
         );
-        await client.query('COMMIT');
         if (!prev || prev.request_hash !== requestHash) {
           throw new IdempotencyConflict(key);
         }
@@ -251,14 +255,8 @@ export async function withIdempotency<T>(
         [scope, key, JSON.stringify(result)],
       );
     }
-    await client.query('COMMIT');
     return { result, replayed: false };
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => undefined);
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 export class IdempotencyConflict extends Error {

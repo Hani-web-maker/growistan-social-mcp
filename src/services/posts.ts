@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import { z } from 'zod';
+import { asActor } from '../db/scope.js';
 import type { Caller, Deps } from '../context.js';
 import { tx } from '../db/pool.js';
 import {
@@ -22,9 +23,10 @@ import {
   type PolicyDecision,
 } from '../policy/engine.js';
 import { validateForPlatform, type RuleIssue } from '../rules/validate.js';
+import { requireLiveApi } from '../rules/access.js';
 import { approvalUrl, createApproval } from './approvals.js';
 import { policyOf, requireBrand } from './brands.js';
-import { requireMedia, type MediaRow } from './media.js';
+import { queueVideoRendition, requireMedia, variantFor, type MediaRow } from './media.js';
 
 // ---------------- input ----------------
 
@@ -44,12 +46,19 @@ export const PerPlatformSchema = z
     first_comment: z.string().max(8000).optional(),
     link: z.string().url().max(2000).optional(),
     alt_text: z.string().max(1000).optional(),
+    format: z
+      .enum(['feed', 'reel'])
+      .optional()
+      .describe(
+        'Video only: "reel" (Facebook/Instagram Reels) or "feed" (a regular video post). Default: the platform default from get_platform_rules.',
+      ),
   })
   .strict();
 
-export const PostSpecSchema = z.object({
-  caption: z.string().max(70_000).default(''),
-  media_ids: z.array(z.string().uuid()).max(20).default([]),
+/** Post fields without defaults: also the shape of a partial update (update_post). */
+const postFields = {
+  caption: z.string().max(70_000),
+  media_ids: z.array(z.string().uuid()).max(20),
   targets: z
     .array(z.string().min(1).max(100))
     .min(1)
@@ -57,11 +66,22 @@ export const PostSpecSchema = z.object({
     .describe(
       'Platform names ("facebook", "instagram", "linkedin") or account_ids from list_accounts.',
     ),
-  per_platform: z.record(z.string(), PerPlatformSchema).default({}),
-  link: z.string().url().max(2000).optional(),
-  first_comment: z.string().max(8000).optional(),
-  alt_text: z.string().max(1000).optional(),
-  when: WhenSchema.default({ type: 'draft' }),
+  per_platform: z.record(z.string(), PerPlatformSchema),
+  link: z.string().url().max(2000),
+  first_comment: z.string().max(8000),
+  alt_text: z.string().max(1000),
+  when: WhenSchema,
+};
+
+export const PostSpecSchema = z.object({
+  ...postFields,
+  caption: postFields.caption.default(''),
+  media_ids: postFields.media_ids.default([]),
+  per_platform: postFields.per_platform.default({}),
+  link: postFields.link.optional(),
+  first_comment: postFields.first_comment.optional(),
+  alt_text: postFields.alt_text.optional(),
+  when: postFields.when.default({ type: 'draft' }),
 });
 export type PostSpec = z.infer<typeof PostSpecSchema>;
 
@@ -126,6 +146,8 @@ export interface TargetContentStored {
   link?: string;
   first_comment?: string;
   alt_text?: string;
+  /** Video format chosen for this platform ("feed" or "reel"). */
+  format?: string;
   media_ids: string[];
 }
 
@@ -182,6 +204,7 @@ function resolveTargets(
       );
     }
     const a = matches[0]!;
+    if (!draft) requireLiveApi(deps.cfg, a.platform);
     if (!deps.adapters.get(a.platform)) {
       throw new ToolError(
         'platform_disabled',
@@ -216,6 +239,7 @@ function contentFor(spec: PostSpec, platform: string, kitHashtags: string[]): Ta
   if (link) c.link = link;
   if (first) c.first_comment = first;
   if (alt) c.alt_text = alt;
+  if (o.format) c.format = o.format;
   return c;
 }
 
@@ -294,6 +318,7 @@ async function plan(
         width: m.width,
         height: m.height,
         bytes: Number(m.bytes),
+        durationMs: m.duration_ms,
       })),
     );
     return { account, content, media, issues };
@@ -407,7 +432,7 @@ export async function postView(
   };
 }
 
-async function loadPost(
+export async function loadPost(
   deps: Deps,
   c: pg.PoolClient | Deps['db'],
   brandIds: Caller['brandAccess'],
@@ -469,15 +494,17 @@ export async function validatePost(
   caller: Caller,
   input: z.infer<typeof CreatePostInput>,
 ): Promise<Record<string, unknown>> {
-  const brand = await requireBrand(deps, caller, input.brand);
-  const client = await deps.db.connect();
-  try {
-    const p = await plan(deps, client, brand, input);
-    const blocking = blockingIssues(p);
-    return { ok: blocking.length === 0 && p.decision.outcome !== 'blocked', ...planPreview(p) };
-  } finally {
-    client.release();
-  }
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    const client = await deps.db.connect();
+    try {
+      const p = await plan(deps, client, brand, input);
+      const blocking = blockingIssues(p);
+      return { ok: blocking.length === 0 && p.decision.outcome !== 'blocked', ...planPreview(p) };
+    } finally {
+      client.release();
+    }
+  });
 }
 
 export async function createPost(
@@ -485,183 +512,185 @@ export async function createPost(
   caller: Caller,
   input: z.infer<typeof CreatePostInput>,
 ): Promise<Record<string, unknown>> {
-  const brand = await requireBrand(deps, caller, input.brand);
-  const hash = requestHash(input);
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    const hash = requestHash(input);
 
-  const replay = async (): Promise<Record<string, unknown> | null> => {
-    if (!input.idempotency_key) return null;
-    const prev = await one<PostRow>(
-      deps.db,
-      'SELECT * FROM posts WHERE brand_id = $1 AND idempotency_key = $2',
-      [brand.id, input.idempotency_key],
-    );
-    if (!prev) return null;
-    if (prev.request_hash !== hash) {
-      throw new ToolError(
-        'idempotency_conflict',
-        `idempotency_key "${input.idempotency_key}" was already used for a different post (${prev.id}).`,
-        'Use a new idempotency_key for a new post, or get_post to see the existing one.',
+    const replay = async (): Promise<Record<string, unknown> | null> => {
+      if (!input.idempotency_key) return null;
+      const prev = await one<PostRow>(
+        deps.db,
+        'SELECT * FROM posts WHERE brand_id = $1 AND idempotency_key = $2',
+        [brand.id, input.idempotency_key],
       );
-    }
-    const targets = await many<TargetRow>(
-      deps.db,
-      'SELECT * FROM post_targets WHERE brand_id = $1 AND post_id = $2 ORDER BY platform',
-      [brand.id, prev.id],
-    );
-    return { ...(await postView(deps, brand, prev, targets)), idempotent_replay: true };
-  };
-
-  const prior = await replay();
-  if (prior) return prior;
-
-  const draft = input.when.type === 'draft';
-  try {
-    const result = await tx(deps.db, async (c) => {
-      // Serialise writers per brand so caps and duplicate checks see each other.
-      await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`brand:${brand.id}`]);
-      // A concurrent call with the same key may have committed while we waited for the lock.
-      if (input.idempotency_key && !input.dry_run) {
-        const dup = await one(
-          c,
-          'SELECT 1 FROM posts WHERE brand_id = $1 AND idempotency_key = $2',
-          [brand.id, input.idempotency_key],
+      if (!prev) return null;
+      if (prev.request_hash !== hash) {
+        throw new ToolError(
+          'idempotency_conflict',
+          `idempotency_key "${input.idempotency_key}" was already used for a different post (${prev.id}).`,
+          'Use a new idempotency_key for a new post, or get_post to see the existing one.',
         );
-        if (dup) return { __replay: true as const };
       }
-      const locked = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [brand.id]))!;
-      const p = await plan(deps, c, locked, input);
-      const blocking = blockingIssues(p);
+      const targets = await many<TargetRow>(
+        deps.db,
+        'SELECT * FROM post_targets WHERE brand_id = $1 AND post_id = $2 ORDER BY platform',
+        [brand.id, prev.id],
+      );
+      return { ...(await postView(deps, brand, prev, targets)), idempotent_replay: true };
+    };
 
-      if (input.dry_run) {
-        await audit(c, {
-          brandId: brand.id,
-          actor: caller.actor,
-          action: 'post.create',
-          result: 'dry_run',
-          detail: { outcome: p.decision.outcome },
-        });
-        return {
-          dry_run: true,
-          would_succeed: (draft || blocking.length === 0) && p.decision.outcome !== 'blocked',
-          ...planPreview(p),
-        };
-      }
-      if (!draft && blocking.length) {
-        await audit(c, {
-          brandId: brand.id,
-          actor: caller.actor,
-          action: 'post.create',
-          result: 'blocked',
-          detail: { reason: 'validation', issues: blocking },
-        });
-        return {
-          __error: new ToolError(
-            'validation_failed',
-            'The post breaks platform rules (nothing was saved).',
-            'Fix every issue listed, then call create_post again (validate_post checks without saving).',
-            { issues: blocking },
-          ),
-        };
-      }
-      if (p.decision.outcome === 'blocked') {
-        await audit(c, {
-          brandId: brand.id,
-          actor: caller.actor,
-          action: 'post.create',
-          result: 'blocked',
-          detail: { reason: 'policy', violations: p.decision.violations },
-        });
-        return {
-          __error: new ToolError(
-            'policy_blocked',
-            'The brand policy blocks this post (nothing was saved).',
-            'Apply each fix in violations and try again.',
-            { violations: p.decision.violations },
-          ),
-        };
-      }
+    const prior = await replay();
+    if (prior) return prior;
 
-      const status: TargetStatus =
-        p.decision.outcome === 'publish'
-          ? 'scheduled'
-          : p.decision.outcome === 'pending_approval'
-            ? 'pending_approval'
-            : 'draft';
-      const post = (await one<PostRow>(
-        c,
-        `INSERT INTO posts (brand_id, status, caption, media_ids, overrides, when_spec, scheduled_at, created_by, idempotency_key, request_hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
-        [
-          brand.id,
-          status,
-          input.caption,
-          input.media_ids,
-          JSON.stringify({
-            targets: input.targets,
-            per_platform: input.per_platform,
-            link: input.link,
-            first_comment: input.first_comment,
-            alt_text: input.alt_text,
-          }),
-          JSON.stringify(input.when),
-          p.scheduledAt,
-          caller.actor.email ? `${caller.actor.id} (${caller.actor.email})` : caller.actor.id,
-          input.idempotency_key ?? null,
-          hash,
-        ],
-      ))!;
-      const targets = await insertTargets(c, post, p, status);
-      if (status === 'pending_approval') {
-        const a = await createApproval(c, deps, {
+    const draft = input.when.type === 'draft';
+    try {
+      const result = await tx(deps.db, async (c) => {
+        // Serialise writers per brand so caps and duplicate checks see each other.
+        await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`brand:${brand.id}`]);
+        // A concurrent call with the same key may have committed while we waited for the lock.
+        if (input.idempotency_key && !input.dry_run) {
+          const dup = await one(
+            c,
+            'SELECT 1 FROM posts WHERE brand_id = $1 AND idempotency_key = $2',
+            [brand.id, input.idempotency_key],
+          );
+          if (dup) return { __replay: true as const };
+        }
+        const locked = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [brand.id]))!;
+        const p = await plan(deps, c, locked, input);
+        const blocking = blockingIssues(p);
+
+        if (input.dry_run) {
+          await audit(c, {
+            brandId: brand.id,
+            actor: caller.actor,
+            action: 'post.create',
+            result: 'dry_run',
+            detail: { outcome: p.decision.outcome },
+          });
+          return {
+            dry_run: true,
+            would_succeed: (draft || blocking.length === 0) && p.decision.outcome !== 'blocked',
+            ...planPreview(p),
+          };
+        }
+        if (!draft && blocking.length) {
+          await audit(c, {
+            brandId: brand.id,
+            actor: caller.actor,
+            action: 'post.create',
+            result: 'blocked',
+            detail: { reason: 'validation', issues: blocking },
+          });
+          return {
+            __error: new ToolError(
+              'validation_failed',
+              'The post breaks platform rules (nothing was saved).',
+              'Fix every issue listed, then call create_post again (validate_post checks without saving).',
+              { issues: blocking },
+            ),
+          };
+        }
+        if (p.decision.outcome === 'blocked') {
+          await audit(c, {
+            brandId: brand.id,
+            actor: caller.actor,
+            action: 'post.create',
+            result: 'blocked',
+            detail: { reason: 'policy', violations: p.decision.violations },
+          });
+          return {
+            __error: new ToolError(
+              'policy_blocked',
+              'The brand policy blocks this post (nothing was saved).',
+              'Apply each fix in violations and try again.',
+              { violations: p.decision.violations },
+            ),
+          };
+        }
+
+        const status: TargetStatus =
+          p.decision.outcome === 'publish'
+            ? 'scheduled'
+            : p.decision.outcome === 'pending_approval'
+              ? 'pending_approval'
+              : 'draft';
+        const post = (await one<PostRow>(
+          c,
+          `INSERT INTO posts (brand_id, status, caption, media_ids, overrides, when_spec, scheduled_at, created_by, idempotency_key, request_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+          [
+            brand.id,
+            status,
+            input.caption,
+            input.media_ids,
+            JSON.stringify({
+              targets: input.targets,
+              per_platform: input.per_platform,
+              link: input.link,
+              first_comment: input.first_comment,
+              alt_text: input.alt_text,
+            }),
+            JSON.stringify(input.when),
+            p.scheduledAt,
+            caller.actor.email ? `${caller.actor.id} (${caller.actor.email})` : caller.actor.id,
+            input.idempotency_key ?? null,
+            hash,
+          ],
+        ))!;
+        const targets = await insertTargets(c, post, p, status);
+        if (status === 'pending_approval') {
+          const a = await createApproval(c, deps, {
+            brandId: brand.id,
+            kind: 'post',
+            subjectId: post.id,
+            payload: {},
+            requestedBy: caller.actor,
+          });
+          await c.query('UPDATE posts SET approval_id = $2 WHERE id = $1', [post.id, a.id]);
+          post.approval_id = a.id;
+        }
+        await audit(c, {
           brandId: brand.id,
-          kind: 'post',
-          subjectId: post.id,
-          payload: {},
-          requestedBy: caller.actor,
+          actor: caller.actor,
+          action: 'post.create',
+          target: post.id,
+          result: 'ok',
+          after: { status, scheduled_at: p.scheduledAt, targets: targets.map((t) => t.platform) },
+          detail: { notes: p.decision.notes },
         });
-        await c.query('UPDATE posts SET approval_id = $2 WHERE id = $1', [post.id, a.id]);
-        post.approval_id = a.id;
-      }
-      await audit(c, {
-        brandId: brand.id,
-        actor: caller.actor,
-        action: 'post.create',
-        target: post.id,
-        result: 'ok',
-        after: { status, scheduled_at: p.scheduledAt, targets: targets.map((t) => t.platform) },
-        detail: { notes: p.decision.notes },
+        return { post, targets, p };
       });
-      return { post, targets, p };
-    });
 
-    if ('__replay' in result) return (await replay())!;
-    if ('__error' in result) throw result.__error;
-    if ('dry_run' in result) return result;
-    const { post, targets, p } = result as { post: PostRow; targets: TargetRow[]; p: Plan };
-    if (
-      post.status === 'scheduled' &&
-      p.scheduledAt &&
-      p.scheduledAt.getTime() <= deps.now().getTime() + 60_000
-    )
-      await deps.notifyDue?.();
-    const view = await postView(deps, brand, post, targets);
-    const notes = [
-      ...p.decision.notes,
-      ...p.warnings,
-      ...planIssues(p)
-        .filter((i) => i.severity !== 'error')
-        .map((i) => `${i.platform}: ${i.message}`),
-    ];
-    if (post.status === 'pending_approval')
-      notes.unshift('Waiting for human approval: share approval_url with the approver.');
-    return { ...view, ...(notes.length ? { notes } : {}) };
-  } catch (err) {
-    if ((err as { code?: string }).code === '23505' && input.idempotency_key) {
-      const again = await replay();
-      if (again) return again;
+      if ('__replay' in result) return (await replay())!;
+      if ('__error' in result) throw result.__error;
+      if ('dry_run' in result) return result;
+      const { post, targets, p } = result as { post: PostRow; targets: TargetRow[]; p: Plan };
+      if (
+        post.status === 'scheduled' &&
+        p.scheduledAt &&
+        p.scheduledAt.getTime() <= deps.now().getTime() + 60_000
+      )
+        await deps.notifyDue?.();
+      const view = await postView(deps, brand, post, targets);
+      const notes = [
+        ...p.decision.notes,
+        ...p.warnings,
+        ...planIssues(p)
+          .filter((i) => i.severity !== 'error')
+          .map((i) => `${i.platform}: ${i.message}`),
+      ];
+      if (post.status === 'pending_approval')
+        notes.unshift('Waiting for human approval: share approval_url with the approver.');
+      return { ...view, ...(notes.length ? { notes } : {}) };
+    } catch (err) {
+      if ((err as { code?: string }).code === '23505' && input.idempotency_key) {
+        const again = await replay();
+        if (again) return again;
+      }
+      throw err;
     }
-    throw err;
-  }
+  });
 }
 
 async function insertTargets(
@@ -690,6 +719,17 @@ async function insertTargets(
       ],
     );
     out.push(row!);
+    // Queue video conversions now, so they are ready by publish time (drafts wait).
+    if (status !== 'draft') {
+      for (const m of t.media.filter((x) => x.kind === 'video')) {
+        await queueVideoRendition(
+          c,
+          m,
+          t.account.platform,
+          variantFor(m, t.account.platform, t.content.format, t.media.length),
+        );
+      }
+    }
   }
   return out;
 }
@@ -705,130 +745,141 @@ const EDITABLE: TargetStatus[] = [
   'cancelled',
 ];
 
-export const UpdatePostInput = PostSpecSchema.partial().extend({
-  post_id: z.string().uuid(),
-  idempotency_key: z.string().min(8).max(200).optional(),
-  dry_run: z.boolean().optional(),
-});
+/**
+ * Only the fields given change. (Not `PostSpecSchema.partial()`: in zod 4 the defaults would
+ * still fill omitted fields, so editing the caption would empty the media and make a draft.)
+ */
+export const UpdatePostInput = z
+  .object(postFields)
+  .partial()
+  .extend({
+    post_id: z.string().uuid(),
+    idempotency_key: z.string().min(8).max(200).optional(),
+    dry_run: z.boolean().optional(),
+  });
 
 export async function updatePost(
   deps: Deps,
   caller: Caller,
   input: z.infer<typeof UpdatePostInput>,
 ): Promise<Record<string, unknown>> {
-  return tx(deps.db, async (c) => {
-    const { post, targets } = await loadPost(deps, c, caller.brandAccess, input.post_id, true);
-    const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [post.brand_id]))!;
-    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`brand:${brand.id}`]);
-    const locked = targets.filter((t) => !EDITABLE.includes(t.status));
-    if (locked.length) {
-      throw new ToolError(
-        'post_locked',
-        `This post can no longer be edited (${locked.map((t) => `${t.platform}: ${t.status}`).join(', ')}).`,
-        'Create a new post instead.',
-      );
-    }
-    const o = post.overrides as Partial<PostSpec>;
-    const spec = PostSpecSchema.parse({
-      caption: input.caption ?? post.caption,
-      media_ids: input.media_ids ?? post.media_ids,
-      targets: input.targets ?? o.targets,
-      per_platform: input.per_platform ?? o.per_platform ?? {},
-      link: input.link ?? o.link,
-      first_comment: input.first_comment ?? o.first_comment,
-      alt_text: input.alt_text ?? o.alt_text,
-      when: input.when ?? post.when_spec,
-    });
-    const p = await plan(deps, c, brand, spec, post.id);
-    const blocking = blockingIssues(p);
-    const draft = spec.when.type === 'draft';
-    if (input.dry_run)
-      return {
-        dry_run: true,
-        would_succeed: (draft || !blocking.length) && p.decision.outcome !== 'blocked',
-        ...planPreview(p),
-      };
-    if (!draft && blocking.length)
-      throw new ToolError(
-        'validation_failed',
-        'The updated post breaks platform rules (nothing changed).',
-        'Fix every issue listed.',
-        { issues: blocking },
-      );
-    if (p.decision.outcome === 'blocked') {
+  return asActor(caller.actor, async () => {
+    return tx(deps.db, async (c) => {
+      const { post, targets } = await loadPost(deps, c, caller.brandAccess, input.post_id, true);
+      const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [
+        post.brand_id,
+      ]))!;
+      await c.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`brand:${brand.id}`]);
+      const locked = targets.filter((t) => !EDITABLE.includes(t.status));
+      if (locked.length) {
+        throw new ToolError(
+          'post_locked',
+          `This post can no longer be edited (${locked.map((t) => `${t.platform}: ${t.status}`).join(', ')}).`,
+          'Create a new post instead.',
+        );
+      }
+      const o = post.overrides as Partial<PostSpec>;
+      const spec = PostSpecSchema.parse({
+        caption: input.caption ?? post.caption,
+        media_ids: input.media_ids ?? post.media_ids,
+        targets: input.targets ?? o.targets,
+        per_platform: input.per_platform ?? o.per_platform ?? {},
+        link: input.link ?? o.link,
+        first_comment: input.first_comment ?? o.first_comment,
+        alt_text: input.alt_text ?? o.alt_text,
+        when: input.when ?? post.when_spec,
+      });
+      const p = await plan(deps, c, brand, spec, post.id);
+      const blocking = blockingIssues(p);
+      const draft = spec.when.type === 'draft';
+      if (input.dry_run)
+        return {
+          dry_run: true,
+          would_succeed: (draft || !blocking.length) && p.decision.outcome !== 'blocked',
+          ...planPreview(p),
+        };
+      if (!draft && blocking.length)
+        throw new ToolError(
+          'validation_failed',
+          'The updated post breaks platform rules (nothing changed).',
+          'Fix every issue listed.',
+          { issues: blocking },
+        );
+      if (p.decision.outcome === 'blocked') {
+        await audit(c, {
+          brandId: brand.id,
+          actor: caller.actor,
+          action: 'post.update',
+          target: post.id,
+          result: 'blocked',
+          detail: { violations: p.decision.violations },
+        });
+        throw new ToolError(
+          'policy_blocked',
+          'The brand policy blocks this change (nothing changed).',
+          'Apply each fix in violations.',
+          { violations: p.decision.violations },
+        );
+      }
+      const status: TargetStatus =
+        p.decision.outcome === 'publish'
+          ? 'scheduled'
+          : p.decision.outcome === 'pending_approval'
+            ? 'pending_approval'
+            : 'draft';
+      await c.query('DELETE FROM post_targets WHERE brand_id = $1 AND post_id = $2', [
+        brand.id,
+        post.id,
+      ]);
+      const updated = (await one<PostRow>(
+        c,
+        `UPDATE posts SET status = $3, caption = $4, media_ids = $5, overrides = $6, when_spec = $7, scheduled_at = $8, approval_id = NULL, updated_at = now()
+         WHERE brand_id = $1 AND id = $2 RETURNING *`,
+        [
+          brand.id,
+          post.id,
+          status,
+          spec.caption,
+          spec.media_ids,
+          JSON.stringify({
+            targets: spec.targets,
+            per_platform: spec.per_platform,
+            link: spec.link,
+            first_comment: spec.first_comment,
+            alt_text: spec.alt_text,
+          }),
+          JSON.stringify(spec.when),
+          p.scheduledAt,
+        ],
+      ))!;
+      const newTargets = await insertTargets(c, updated, p, status);
+      if (status === 'pending_approval') {
+        const a = await createApproval(c, deps, {
+          brandId: brand.id,
+          kind: 'post',
+          subjectId: post.id,
+          payload: {},
+          requestedBy: caller.actor,
+        });
+        await c.query('UPDATE posts SET approval_id = $2 WHERE id = $1', [post.id, a.id]);
+        updated.approval_id = a.id;
+      } else {
+        await c.query(
+          "UPDATE approvals SET status = 'superseded' WHERE subject_id = $1 AND status = 'pending'",
+          [post.id],
+        );
+      }
       await audit(c, {
         brandId: brand.id,
         actor: caller.actor,
         action: 'post.update',
         target: post.id,
-        result: 'blocked',
-        detail: { violations: p.decision.violations },
+        result: 'ok',
+        before: { status: post.status, scheduled_at: post.scheduled_at, caption: post.caption },
+        after: { status, scheduled_at: p.scheduledAt, caption: spec.caption },
       });
-      throw new ToolError(
-        'policy_blocked',
-        'The brand policy blocks this change (nothing changed).',
-        'Apply each fix in violations.',
-        { violations: p.decision.violations },
-      );
-    }
-    const status: TargetStatus =
-      p.decision.outcome === 'publish'
-        ? 'scheduled'
-        : p.decision.outcome === 'pending_approval'
-          ? 'pending_approval'
-          : 'draft';
-    await c.query('DELETE FROM post_targets WHERE brand_id = $1 AND post_id = $2', [
-      brand.id,
-      post.id,
-    ]);
-    const updated = (await one<PostRow>(
-      c,
-      `UPDATE posts SET status = $3, caption = $4, media_ids = $5, overrides = $6, when_spec = $7, scheduled_at = $8, approval_id = NULL, updated_at = now()
-       WHERE brand_id = $1 AND id = $2 RETURNING *`,
-      [
-        brand.id,
-        post.id,
-        status,
-        spec.caption,
-        spec.media_ids,
-        JSON.stringify({
-          targets: spec.targets,
-          per_platform: spec.per_platform,
-          link: spec.link,
-          first_comment: spec.first_comment,
-          alt_text: spec.alt_text,
-        }),
-        JSON.stringify(spec.when),
-        p.scheduledAt,
-      ],
-    ))!;
-    const newTargets = await insertTargets(c, updated, p, status);
-    if (status === 'pending_approval') {
-      const a = await createApproval(c, deps, {
-        brandId: brand.id,
-        kind: 'post',
-        subjectId: post.id,
-        payload: {},
-        requestedBy: caller.actor,
-      });
-      await c.query('UPDATE posts SET approval_id = $2 WHERE id = $1', [post.id, a.id]);
-      updated.approval_id = a.id;
-    } else {
-      await c.query(
-        "UPDATE approvals SET status = 'superseded' WHERE subject_id = $1 AND status = 'pending'",
-        [post.id],
-      );
-    }
-    await audit(c, {
-      brandId: brand.id,
-      actor: caller.actor,
-      action: 'post.update',
-      target: post.id,
-      result: 'ok',
-      before: { status: post.status, scheduled_at: post.scheduled_at, caption: post.caption },
-      after: { status, scheduled_at: p.scheduledAt, caption: spec.caption },
+      return postView(deps, brand, updated, newTargets);
     });
-    return postView(deps, brand, updated, newTargets);
   });
 }
 
@@ -840,46 +891,48 @@ export async function cancelPost(
   postId: string,
   reason?: string,
 ): Promise<Record<string, unknown>> {
-  return tx(deps.db, async (c) => {
-    const { post, targets } = await loadPost(deps, c, caller.brandAccess, postId, true);
-    const cancelled = targets.filter((t) => CANCELLABLE.includes(t.status));
-    const kept = targets.filter((t) => !CANCELLABLE.includes(t.status));
-    if (cancelled.length) {
+  return asActor(caller.actor, async () => {
+    return tx(deps.db, async (c) => {
+      const { post, targets } = await loadPost(deps, c, caller.brandAccess, postId, true);
+      const cancelled = targets.filter((t) => CANCELLABLE.includes(t.status));
+      const kept = targets.filter((t) => !CANCELLABLE.includes(t.status));
+      if (cancelled.length) {
+        await c.query(
+          `UPDATE post_targets SET status = 'cancelled', next_attempt_at = NULL, updated_at = now() WHERE brand_id = $1 AND id = ANY($2::uuid[])`,
+          [post.brand_id, cancelled.map((t) => t.id)],
+        );
+      }
       await c.query(
-        `UPDATE post_targets SET status = 'cancelled', next_attempt_at = NULL, updated_at = now() WHERE brand_id = $1 AND id = ANY($2::uuid[])`,
-        [post.brand_id, cancelled.map((t) => t.id)],
+        "UPDATE approvals SET status = 'superseded' WHERE subject_id = $1 AND status = 'pending'",
+        [post.id],
       );
-    }
-    await c.query(
-      "UPDATE approvals SET status = 'superseded' WHERE subject_id = $1 AND status = 'pending'",
-      [post.id],
-    );
-    await refreshPostStatus(c, post.brand_id, post.id);
-    await audit(c, {
-      brandId: post.brand_id,
-      actor: caller.actor,
-      action: 'post.cancel',
-      target: post.id,
-      result: 'ok',
-      detail: {
-        reason,
+      await refreshPostStatus(c, post.brand_id, post.id);
+      await audit(c, {
+        brandId: post.brand_id,
+        actor: caller.actor,
+        action: 'post.cancel',
+        target: post.id,
+        result: 'ok',
+        detail: {
+          reason,
+          cancelled: cancelled.map((t) => t.platform),
+          kept: kept.map((t) => `${t.platform}:${t.status}`),
+        },
+      });
+      return {
+        post_id: post.id,
         cancelled: cancelled.map((t) => t.platform),
-        kept: kept.map((t) => `${t.platform}:${t.status}`),
-      },
+        ...(kept.length
+          ? {
+              not_cancelled: kept.map((t) => ({
+                platform: t.platform,
+                status: t.status,
+                why: t.status === 'publishing' ? 'publishing right now' : `already ${t.status}`,
+              })),
+            }
+          : {}),
+      };
     });
-    return {
-      post_id: post.id,
-      cancelled: cancelled.map((t) => t.platform),
-      ...(kept.length
-        ? {
-            not_cancelled: kept.map((t) => ({
-              platform: t.platform,
-              status: t.status,
-              why: t.status === 'publishing' ? 'publishing right now' : `already ${t.status}`,
-            })),
-          }
-        : {}),
-    };
   });
 }
 
@@ -889,78 +942,81 @@ export async function retryTarget(
   targetId: string,
   confirmNotPublished?: boolean,
 ): Promise<Record<string, unknown>> {
-  return tx(deps.db, async (c) => {
-    if (!/^[0-9a-f-]{36}$/i.test(targetId))
-      throw new ToolError(
-        'target_not_found',
-        `Target ${targetId} was not found.`,
-        'Use target_id from get_post.',
+  return asActor(caller.actor, async () => {
+    return tx(deps.db, async (c) => {
+      if (!/^[0-9a-f-]{36}$/i.test(targetId))
+        throw new ToolError(
+          'target_not_found',
+          `Target ${targetId} was not found.`,
+          'Use target_id from get_post.',
+        );
+      const t = await one<TargetRow>(c, 'SELECT * FROM post_targets WHERE id = $1 FOR UPDATE', [
+        targetId,
+      ]);
+      if (!t || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(t.brand_id))) {
+        throw new ToolError(
+          'target_not_found',
+          `Target ${targetId} was not found.`,
+          'Use target_id from get_post.',
+        );
+      }
+      if (!['failed', 'missed', 'needs_review'].includes(t.status)) {
+        throw new ToolError(
+          'not_retryable',
+          `Target is ${t.status}; only failed, missed or needs_review targets can be retried.`,
+          t.status === 'retry_wait' ? 'It will retry automatically.' : 'Nothing to do.',
+        );
+      }
+      if (t.status === 'needs_review' && !confirmNotPublished) {
+        throw new ToolError(
+          'confirm_required',
+          'This target may already be live (the server crashed mid-publish).',
+          'Check the platform. If it is NOT there, call retry_post again with confirm_not_published: true.',
+        );
+      }
+      const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [t.brand_id]))!;
+      const kill = await getGlobalKill(c, deps.cfg.GLOBAL_KILL_SWITCH);
+      if (kill.on || brand.paused)
+        throw new ToolError(
+          kill.on ? 'kill_switch' : 'brand_paused',
+          'Publishing is stopped for this brand.',
+          'Wait until a human resumes publishing.',
+        );
+      const acc = await one<AccountRow>(
+        c,
+        'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2',
+        [t.brand_id, t.account_id],
       );
-    const t = await one<TargetRow>(c, 'SELECT * FROM post_targets WHERE id = $1 FOR UPDATE', [
-      targetId,
-    ]);
-    if (!t || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(t.brand_id))) {
-      throw new ToolError(
-        'target_not_found',
-        `Target ${targetId} was not found.`,
-        'Use target_id from get_post.',
+      if (!acc || acc.status !== 'active')
+        throw new ToolError(
+          'account_needs_reconnect',
+          'The account needs to be reconnected first.',
+          `get_connect_link for ${t.platform}.`,
+        );
+      const checkpoint = t.status === 'needs_review' ? {} : t.checkpoint;
+      await c.query(
+        // A retry is an explicit decision to publish now, so the 6-hour lateness rule restarts.
+        `UPDATE post_targets SET status = 'scheduled', scheduled_at = $4, next_attempt_at = $4, attempts = 0, error_code = NULL, error_message = NULL, error_fix = NULL,
+           checkpoint = $3, lease_owner = NULL, lease_until = NULL, updated_at = now() WHERE brand_id = $1 AND id = $2`,
+        [t.brand_id, t.id, JSON.stringify(checkpoint), deps.now()],
       );
-    }
-    if (!['failed', 'missed', 'needs_review'].includes(t.status)) {
-      throw new ToolError(
-        'not_retryable',
-        `Target is ${t.status}; only failed, missed or needs_review targets can be retried.`,
-        t.status === 'retry_wait' ? 'It will retry automatically.' : 'Nothing to do.',
-      );
-    }
-    if (t.status === 'needs_review' && !confirmNotPublished) {
-      throw new ToolError(
-        'confirm_required',
-        'This target may already be live (the server crashed mid-publish).',
-        'Check the platform. If it is NOT there, call retry_post again with confirm_not_published: true.',
-      );
-    }
-    const brand = (await one<BrandRow>(c, 'SELECT * FROM brands WHERE id = $1', [t.brand_id]))!;
-    const kill = await getGlobalKill(c, deps.cfg.GLOBAL_KILL_SWITCH);
-    if (kill.on || brand.paused)
-      throw new ToolError(
-        kill.on ? 'kill_switch' : 'brand_paused',
-        'Publishing is stopped for this brand.',
-        'Wait until a human resumes publishing.',
-      );
-    const acc = await one<AccountRow>(c, 'SELECT * FROM accounts WHERE brand_id = $1 AND id = $2', [
-      t.brand_id,
-      t.account_id,
-    ]);
-    if (!acc || acc.status !== 'active')
-      throw new ToolError(
-        'account_needs_reconnect',
-        'The account needs to be reconnected first.',
-        `get_connect_link for ${t.platform}.`,
-      );
-    const checkpoint = t.status === 'needs_review' ? {} : t.checkpoint;
-    await c.query(
-      // A retry is an explicit decision to publish now, so the 6-hour lateness rule restarts.
-      `UPDATE post_targets SET status = 'scheduled', scheduled_at = $4, next_attempt_at = $4, attempts = 0, error_code = NULL, error_message = NULL, error_fix = NULL,
-         checkpoint = $3, lease_owner = NULL, lease_until = NULL, updated_at = now() WHERE brand_id = $1 AND id = $2`,
-      [t.brand_id, t.id, JSON.stringify(checkpoint), deps.now()],
-    );
-    await refreshPostStatus(c, t.brand_id, t.post_id);
-    await audit(c, {
-      brandId: t.brand_id,
-      actor: caller.actor,
-      action: 'post.retry',
-      target: t.id,
-      result: 'ok',
-      detail: { from: t.status, confirm_not_published: confirmNotPublished ?? false },
+      await refreshPostStatus(c, t.brand_id, t.post_id);
+      await audit(c, {
+        brandId: t.brand_id,
+        actor: caller.actor,
+        action: 'post.retry',
+        target: t.id,
+        result: 'ok',
+        detail: { from: t.status, confirm_not_published: confirmNotPublished ?? false },
+      });
+      await deps.notifyDue?.();
+      return {
+        target_id: t.id,
+        platform: t.platform,
+        status: 'scheduled',
+        message: 'Will publish within a minute.',
+      };
     });
-    await deps.notifyDue?.();
-    return {
-      target_id: t.id,
-      platform: t.platform,
-      status: 'scheduled',
-      message: 'Will publish within a minute.',
-    };
   });
 }
 
@@ -969,16 +1025,18 @@ export async function getPost(
   caller: Caller,
   postId: string,
 ): Promise<Record<string, unknown>> {
-  const { post, targets } = await loadPost(
-    deps,
-    deps.db as unknown as pg.PoolClient,
-    caller.brandAccess,
-    postId,
-  );
-  const brand = (await one<BrandRow>(deps.db, 'SELECT * FROM brands WHERE id = $1', [
-    post.brand_id,
-  ]))!;
-  return postView(deps, brand, post, targets);
+  return asActor(caller.actor, async () => {
+    const { post, targets } = await loadPost(
+      deps,
+      deps.db as unknown as pg.PoolClient,
+      caller.brandAccess,
+      postId,
+    );
+    const brand = (await one<BrandRow>(deps.db, 'SELECT * FROM brands WHERE id = $1', [
+      post.brand_id,
+    ]))!;
+    return postView(deps, brand, post, targets);
+  });
 }
 
 export const ListPostsInput = z.object({
@@ -998,71 +1056,75 @@ export async function listPosts(
   caller: Caller,
   input: z.infer<typeof ListPostsInput>,
 ): Promise<Record<string, unknown>> {
-  const brand = await requireBrand(deps, caller, input.brand);
-  const now = deps.now();
-  const parse = (s: string | undefined, def: Date) => {
-    if (!s) return def;
-    const d = new Date(s);
-    if (Number.isNaN(d.getTime()))
-      throw new ToolError(
-        'invalid_time',
-        `"${s}" is not a valid date.`,
-        'Use ISO format, e.g. 2026-12-01.',
-      );
-    return d;
-  };
-  const from = parse(input.from, new Date(now.getTime() - 7 * 86_400_000));
-  const to = parse(input.to, new Date(now.getTime() + 30 * 86_400_000));
-  const after = input.cursor ? Buffer.from(input.cursor, 'base64url').toString().split('|') : null;
-  const rows = await many<PostRow>(
-    deps.db,
-    `SELECT * FROM posts WHERE brand_id = $1
-       AND COALESCE(scheduled_at, created_at) >= $2 AND COALESCE(scheduled_at, created_at) < $3
-       AND ($4::text IS NULL OR status = $4)
-       AND ($5::timestamptz IS NULL OR (COALESCE(scheduled_at, created_at), id) > ($5, $6::uuid))
-     ORDER BY COALESCE(scheduled_at, created_at), id LIMIT $7`,
-    [
-      brand.id,
-      from,
-      to,
-      input.status ?? null,
-      after?.[0] ?? null,
-      after?.[1] ?? null,
-      input.limit + 1,
-    ],
-  );
-  const page = rows.slice(0, input.limit);
-  const ids = page.map((p) => p.id);
-  const targets = ids.length
-    ? await many<TargetRow>(
-        deps.db,
-        'SELECT * FROM post_targets WHERE brand_id = $1 AND post_id = ANY($2::uuid[])',
-        [brand.id, ids],
-      )
-    : [];
-  const posts = page.map((p) => ({
-    post_id: p.id,
-    status: p.status,
-    scheduled_local: p.scheduled_at ? formatLocal(p.scheduled_at, brand.timezone) : null,
-    caption: p.caption.length > 120 ? `${p.caption.slice(0, 120)}…` : p.caption,
-    targets: targets
-      .filter((t) => t.post_id === p.id)
-      .map((t) => ({
-        platform: t.platform,
-        status: t.status,
-        ...(t.remote_url ? { url: t.remote_url } : {}),
-      })),
-  }));
-  const last = page[page.length - 1];
-  return {
-    brand: brand.slug,
-    timezone: brand.timezone,
-    posts,
-    next_cursor:
-      rows.length > input.limit && last
-        ? Buffer.from(
-            `${(last.scheduled_at ?? last.created_at).toISOString()}|${last.id}`,
-          ).toString('base64url')
-        : null,
-  };
+  return asActor(caller.actor, async () => {
+    const brand = await requireBrand(deps, caller, input.brand);
+    const now = deps.now();
+    const parse = (s: string | undefined, def: Date) => {
+      if (!s) return def;
+      const d = new Date(s);
+      if (Number.isNaN(d.getTime()))
+        throw new ToolError(
+          'invalid_time',
+          `"${s}" is not a valid date.`,
+          'Use ISO format, e.g. 2026-12-01.',
+        );
+      return d;
+    };
+    const from = parse(input.from, new Date(now.getTime() - 7 * 86_400_000));
+    const to = parse(input.to, new Date(now.getTime() + 30 * 86_400_000));
+    const after = input.cursor
+      ? Buffer.from(input.cursor, 'base64url').toString().split('|')
+      : null;
+    const rows = await many<PostRow>(
+      deps.db,
+      `SELECT * FROM posts WHERE brand_id = $1
+         AND COALESCE(scheduled_at, created_at) >= $2 AND COALESCE(scheduled_at, created_at) < $3
+         AND ($4::text IS NULL OR status = $4)
+         AND ($5::timestamptz IS NULL OR (COALESCE(scheduled_at, created_at), id) > ($5, $6::uuid))
+       ORDER BY COALESCE(scheduled_at, created_at), id LIMIT $7`,
+      [
+        brand.id,
+        from,
+        to,
+        input.status ?? null,
+        after?.[0] ?? null,
+        after?.[1] ?? null,
+        input.limit + 1,
+      ],
+    );
+    const page = rows.slice(0, input.limit);
+    const ids = page.map((p) => p.id);
+    const targets = ids.length
+      ? await many<TargetRow>(
+          deps.db,
+          'SELECT * FROM post_targets WHERE brand_id = $1 AND post_id = ANY($2::uuid[])',
+          [brand.id, ids],
+        )
+      : [];
+    const posts = page.map((p) => ({
+      post_id: p.id,
+      status: p.status,
+      scheduled_local: p.scheduled_at ? formatLocal(p.scheduled_at, brand.timezone) : null,
+      caption: p.caption.length > 120 ? `${p.caption.slice(0, 120)}…` : p.caption,
+      targets: targets
+        .filter((t) => t.post_id === p.id)
+        .map((t) => ({
+          platform: t.platform,
+          status: t.status,
+          ...(t.remote_url ? { url: t.remote_url } : {}),
+        })),
+    }));
+    const last = page[page.length - 1];
+    return {
+      brand: brand.slug,
+      timezone: brand.timezone,
+      posts,
+      next_cursor:
+        rows.length > input.limit && last
+          ? Buffer.from(
+              `${(last.scheduled_at ?? last.created_at).toISOString()}|${last.id}`,
+            ).toString('base64url')
+          : null,
+    };
+  });
 }

@@ -1,4 +1,5 @@
 import { ToolError } from '../lib/errors.js';
+import { registerToken } from '../lib/secrets.js';
 
 /**
  * Google OAuth 2.0 + Drive v3, over an injectable fetch so tests use fixtures.
@@ -104,6 +105,8 @@ export class GoogleClient {
       const err = String(json.error ?? res.status);
       throw new GoogleAuthError(`${what} failed: ${err}`, err === 'invalid_grant');
     }
+    registerToken(json.access_token);
+    if (typeof json.refresh_token === 'string') registerToken(json.refresh_token);
     return json as unknown as GoogleTokens;
   }
 

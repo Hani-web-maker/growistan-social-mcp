@@ -19,7 +19,9 @@ export type TargetStatus =
   | 'missed'
   | 'cancelled'
   | 'needs_review'
-  | 'rejected';
+  | 'rejected'
+  /** Was published, then removed from the platform with delete_published_post. */
+  | 'deleted';
 
 export type PostStatus =
   | 'draft'
@@ -32,7 +34,8 @@ export type PostStatus =
   | 'cancelled'
   | 'rejected'
   | 'needs_review'
-  | 'missed';
+  | 'missed'
+  | 'deleted';
 
 /** Content for one target after per-platform overrides are applied. */
 export interface TargetContent {
@@ -64,8 +67,10 @@ export function aggregatePostStatus(statuses: TargetStatus[]): PostStatus {
   if (some('pending_approval')) return 'pending_approval';
   if (some('publishing')) return 'publishing';
   if (some('needs_review')) return 'needs_review';
-  const live = statuses.filter((s) => s !== 'cancelled');
-  if (live.every((s) => s === 'published')) return 'published';
+  const live = statuses.filter((s) => s !== 'cancelled' && s !== 'deleted');
+  if (live.length === 0) return 'deleted'; // every published target was deleted
+  if (live.every((s) => s === 'published'))
+    return some('deleted') ? 'partially_published' : 'published';
   if (live.some((s) => s === 'scheduled' || s === 'retry_wait')) return 'scheduled';
   if (live.some((s) => s === 'published')) return 'partially_published';
   if (live.every((s) => s === 'missed')) return 'missed';

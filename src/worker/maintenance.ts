@@ -1,5 +1,7 @@
 import type { Deps } from '../context.js';
-import { audit, many, markAccountError, type AccountRow } from '../db/repo.js';
+import { audit, many, markAccountError, one, type AccountRow } from '../db/repo.js';
+import { withScope } from '../db/scope.js';
+import { WORKER_PRINCIPAL } from './publisher.js';
 import type { Alerter } from '../lib/alerts.js';
 import { accessToken } from '../services/accounts.js';
 
@@ -11,63 +13,100 @@ import { accessToken } from '../services/accounts.js';
  */
 export async function checkAccounts(deps: Deps, alert: Alerter, limit = 20): Promise<number> {
   const now = deps.now();
-  const due = await many<AccountRow>(
+  const due = await many<{ id: string; brand_id: string }>(
     deps.db,
-    `SELECT * FROM accounts WHERE status = 'active' AND platform <> 'google_drive'
-       AND (last_checked_at IS NULL OR last_checked_at < $1) ORDER BY last_checked_at NULLS FIRST LIMIT $2`,
+    'SELECT id, brand_id FROM worker_accounts_due($1, $2)',
     [new Date(now.getTime() - 24 * 3_600_000), limit],
   );
-  for (const a of due) {
-    await deps.db.query('UPDATE accounts SET last_checked_at = $2 WHERE id = $1', [a.id, now]);
-    if (a.token_expires_at && a.token_expires_at.getTime() < now.getTime()) {
-      await markAccountError(deps.db, a.brand_id, a.id, 'Token expired.', true);
-      await alert(
-        `${a.platform} token expired`,
-        `${a.display_name} (${a.platform}) must be reconnected.`,
-        { account: a.id },
-      );
-      continue;
-    }
-    const adapter = deps.adapters.get(a.platform);
-    if (!adapter?.checkHealth) continue;
-    try {
-      const h = await adapter.checkHealth({
-        id: a.id,
-        remoteId: a.remote_id,
-        token: await accessToken(deps, a),
-        meta: a.meta,
-      });
-      if (!h.ok) {
-        await markAccountError(deps.db, a.brand_id, a.id, h.message, h.needsReconnect);
-        await audit(deps.db, {
-          brandId: a.brand_id,
-          actor: { id: 'system:health', type: 'system' },
-          action: 'account.health',
-          target: a.id,
-          result: 'error',
-          detail: { message: h.message },
-        });
-        if (h.needsReconnect)
-          await alert(`${a.platform} account needs reconnect`, `${a.display_name}: ${h.message}`, {
-            account: a.id,
-          });
-      }
-    } catch (err) {
-      deps.log.warn({ err, account: a.id }, 'health check failed (will retry tomorrow)');
-    }
+  for (const d of due) {
+    await withScope({ user: WORKER_PRINCIPAL, brandId: d.brand_id }, () =>
+      checkOne(deps, alert, d.id, now),
+    );
   }
   return due.length;
 }
 
+async function checkOne(deps: Deps, alert: Alerter, accountId: string, now: Date): Promise<void> {
+  const a = await one<AccountRow>(deps.db, 'SELECT * FROM accounts WHERE id = $1', [accountId]);
+  if (!a) return;
+  await deps.db.query('UPDATE accounts SET last_checked_at = $2 WHERE id = $1', [a.id, now]);
+  if (a.token_expires_at && a.token_expires_at.getTime() < now.getTime()) {
+    await markAccountError(deps.db, a.brand_id, a.id, 'Token expired.', true);
+    await alert(
+      `${a.platform} token expired`,
+      `${a.display_name} (${a.platform}) must be reconnected.`,
+      { account: a.id },
+    );
+    return;
+  }
+  await warnExpiry(deps, alert, a, now);
+  const adapter = deps.adapters.get(a.platform);
+  if (!adapter?.checkHealth) return;
+  try {
+    const h = await adapter.checkHealth({
+      id: a.id,
+      remoteId: a.remote_id,
+      token: await accessToken(deps, a),
+      meta: a.meta,
+    });
+    if (!h.ok) {
+      await markAccountError(deps.db, a.brand_id, a.id, h.message, h.needsReconnect);
+      await audit(deps.db, {
+        brandId: a.brand_id,
+        actor: { id: 'system:health', type: 'system' },
+        action: 'account.health',
+        target: a.id,
+        result: 'error',
+        detail: { message: h.message },
+      });
+      if (h.needsReconnect)
+        await alert(`${a.platform} account needs reconnect`, `${a.display_name}: ${h.message}`, {
+          account: a.id,
+        });
+    }
+  } catch (err) {
+    deps.log.warn({ err, account: a.id }, 'health check failed (will retry tomorrow)');
+  }
+}
+
+/** Warn this many days before a token that cannot refresh itself expires. */
+export const EXPIRY_WARNING_DAYS = 7;
+
+/**
+ * One alert per token, 7 days before it expires, for tokens we cannot refresh (LinkedIn member
+ * tokens; Meta tokens if they ever carry an expiry). A reconnect stores a new token and expiry,
+ * which re-arms the warning.
+ */
+async function warnExpiry(deps: Deps, alert: Alerter, a: AccountRow, now: Date): Promise<void> {
+  if (!a.token_expires_at || a.refresh_ciphertext) return;
+  const msLeft = a.token_expires_at.getTime() - now.getTime();
+  if (msLeft > EXPIRY_WARNING_DAYS * 86_400_000) return;
+  const armedSince = a.token_expires_at.getTime() - (EXPIRY_WARNING_DAYS + 1) * 86_400_000;
+  if (a.expiry_warned_at && a.expiry_warned_at.getTime() > armedSince) return;
+  const days = Math.max(0, Math.floor(msLeft / 86_400_000));
+  await deps.db.query('UPDATE accounts SET expiry_warned_at = $2 WHERE id = $1', [a.id, now]);
+  await audit(deps.db, {
+    brandId: a.brand_id,
+    actor: { id: 'system:health', type: 'system' },
+    action: 'account.expiry_warning',
+    target: a.id,
+    result: 'ok',
+    detail: { platform: a.platform, expires_at: a.token_expires_at.toISOString() },
+  });
+  await alert(
+    `${a.platform} connection expires in ${days} day${days === 1 ? '' : 's'}`,
+    `${a.display_name} (${a.platform}) stops publishing on ${a.token_expires_at.toISOString().slice(0, 10)}. ` +
+      `Ask Claude for get_connect_link (platform "${a.platform}") and have the account owner open it before then.`,
+    { account: a.id },
+  );
+}
+
 /** Expire old one-time links, flow states and OAuth rows. */
 export async function cleanup(deps: Deps): Promise<void> {
+  await deps.db.query('SELECT worker_cleanup($1)', [deps.now()]);
   await deps.db.query("DELETE FROM flow_states WHERE expires_at < now() - interval '1 day'");
-  await deps.db.query("DELETE FROM connect_links WHERE expires_at < now() - interval '7 days'");
   await deps.db.query("DELETE FROM oauth_codes WHERE expires_at < now() - interval '1 day'");
   await deps.db.query("DELETE FROM oauth_tokens WHERE expires_at < now() - interval '7 days'");
   await deps.db.query('DELETE FROM web_sessions WHERE expires_at < now()');
   await deps.db.query("DELETE FROM idempotency_keys WHERE created_at < now() - interval '30 days'");
-  await deps.db.query(
-    "UPDATE approvals SET status = 'expired' WHERE status = 'pending' AND expires_at < now()",
-  );
 }

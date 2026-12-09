@@ -41,13 +41,12 @@ beforeAll(async () => {
   });
   brandId = (r.brand as { brand_id: string }).brand_id;
   await seedAccount(deps, brandId, 'mock');
-  await deps.db.query('INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)', [
-    sha256Hex('web-flow-session'),
-    'approver@example.com',
-    new Date(Date.now() + 3_600_000),
-  ]);
+  await deps.owner.query(
+    'INSERT INTO web_sessions (id_hash, email, expires_at) VALUES ($1, $2, $3)',
+    [sha256Hex('web-flow-session'), 'approver@example.com', new Date(Date.now() + 3_600_000)],
+  );
 });
-afterAll(async () => deps.db.end());
+afterAll(async () => deps.close());
 beforeEach(() => {
   calls.length = 0;
 });
@@ -134,6 +133,20 @@ describe('Google sign-in', () => {
     expect((await request(app).get('/auth/google/callback?state=st_nope&code=abc')).status).toBe(
       400,
     );
+  });
+
+  it('refuses a sign-in whose ID token has no email (or no ID token at all)', async () => {
+    let state = await start();
+    handler = () =>
+      json({ access_token: 'g-at', expires_in: 3600, id_token: idToken({ email_verified: true }) });
+    let r = await request(app).get(`/auth/google/callback?state=${state}&code=abc`);
+    expect(r.status).toBe(403);
+    expect(r.text).toContain('Unknown account');
+    state = await start();
+    handler = () => json({ access_token: 'g-at', expires_in: 3600 });
+    r = await request(app).get(`/auth/google/callback?state=${state}&code=abc`);
+    expect([403, 502]).toContain(r.status);
+    expect(r.headers['set-cookie']).toBeUndefined();
   });
 
   it('reports a Google error without leaking details', async () => {
@@ -234,7 +247,7 @@ describe('approval pages', () => {
       .set('Cookie', COOKIE)
       .type('form')
       .send({ csrf: csrfOf(page.text), decision: 'approve' });
-    const brand = await deps.db.query('SELECT policy FROM brands WHERE id = $1', [brandId]);
+    const brand = await deps.owner.query('SELECT policy FROM brands WHERE id = $1', [brandId]);
     expect(policyOf(brand.rows[0]).autonomy).toBe('full_auto');
 
     // Tighten (applies at once), request a loosening, then change the policy before approval.
@@ -249,7 +262,7 @@ describe('approval pages', () => {
       .type('form')
       .send({ csrf: csrfOf(page2.text), decision: 'approve' });
     expect(res.text).toMatch(/policy changed|already decided/);
-    const after = await deps.db.query('SELECT policy FROM brands WHERE id = $1', [brandId]);
+    const after = await deps.owner.query('SELECT policy FROM brands WHERE id = $1', [brandId]);
     expect(policyOf(after.rows[0]).autonomy).toBe('drafts_only');
     await setPolicy(deps, claude, brandId, { autonomy: 'approve_first' });
   });
@@ -285,11 +298,13 @@ describe('connect flows', () => {
 
     handler = (url, init) => {
       if (url.pathname.endsWith('/oauth/access_token')) {
-        const body = String(init?.body);
-        expect(url.searchParams.get('client_secret')).toBeNull(); // secret only in the body
-        return json({
-          access_token: body.includes('fb_exchange_token') ? 'long-user' : 'short-user',
-        });
+        // The documented GET form (manual-flow / get-long-lived guides).
+        expect(init?.method).toBe('GET');
+        expect(url.searchParams.get('client_secret')).toBe(deps.cfg.META_APP_SECRET);
+        const exchange = url.searchParams.get('grant_type') === 'fb_exchange_token';
+        if (exchange) expect(url.searchParams.get('fb_exchange_token')).toBe('short-user');
+        else expect(url.searchParams.get('code')).toBe('c1');
+        return json({ access_token: exchange ? 'long-user' : 'short-user' });
       }
       if (url.pathname.endsWith('/me/accounts')) {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer long-user');
@@ -326,7 +341,7 @@ describe('connect flows', () => {
     expect(names).toContain('facebook:Growistan Page');
     expect(names).toContain('instagram:@growistan');
     expect(names).not.toContain('facebook:Other Page');
-    const stored = await deps.db.query(
+    const stored = await deps.owner.query(
       "SELECT token_ciphertext FROM accounts WHERE remote_id = 'P1'",
     );
     expect(stored.rows[0].token_ciphertext).not.toContain('page-tok-1');
@@ -353,7 +368,7 @@ describe('connect flows', () => {
     };
     const r = await request(app).get(`/connect/linkedin/callback?state=${state}&code=x`);
     expect(r.status).toBe(200);
-    const row = await deps.db.query(
+    const row = await deps.owner.query(
       "SELECT remote_id, token_expires_at FROM accounts WHERE platform = 'linkedin'",
     );
     expect(row.rows[0].remote_id).toBe('urn:li:person:abc123');
@@ -435,5 +450,19 @@ describe('misc pages', () => {
     expect((await request(app).get('/mock/abc')).text).toContain('Mock post abc');
     const r = await request(app).get('/health');
     expect(r.headers['x-request-id']).toBeTruthy();
+  });
+});
+
+describe('Google sign-in not configured', () => {
+  it('fails closed with a 500 and no redirect', async () => {
+    const d = await makeDeps({ env: { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' } });
+    try {
+      const r = await request(createApp(d).app).get('/auth/google/start');
+      expect(r.status).toBe(500);
+      expect(r.headers.location).toBeUndefined();
+      expect(r.text).not.toMatch(/GOOGLE_CLIENT/);
+    } finally {
+      await d.close();
+    }
   });
 });

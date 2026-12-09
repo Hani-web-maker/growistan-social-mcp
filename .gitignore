@@ -12,3 +12,7 @@ backups/
 *.log
 .vitest-cache/
 tmp/
+
+# Local Redis snapshots (test runs)
+dump.rdb
+*.rdb

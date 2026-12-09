@@ -1,6 +1,6 @@
 # Data model
 
-Migration: `src/db/migrations/001_init.sql` (applied at boot under an advisory lock).
+Migrations: `src/db/migrations/*.sql`, applied by the one-shot `migrate` service as the database owner (advisory lock), before the app and worker start.
 
 - `brands` (slug, timezone, profile, brand_kit, posting_slots, policy JSON validated by `PolicySchema`, paused).
 - `accounts` (brand_id, platform, remote_id, encrypted tokens, status `active|needs_reconnect|error`).
@@ -12,6 +12,9 @@ Migration: `src/db/migrations/001_init.sql` (applied at boot under an advisory l
 - `audit_log` (append-only by trigger), `idempotency_keys`, `connect_links`, `flow_states`.
 - OAuth: `oauth_clients`, `oauth_codes`, `oauth_tokens` (hashes, family_id), `web_sessions` (hash).
 
-**Tenant isolation:** every service query takes the brand id from `requireBrand(caller)` and
-filters by it, including child lookups (media, targets). Tests create two brands and check
-cross-access fails. RLS is a hardening issue.
+- People: `users` (email, `is_admin`, disabled_at) and `brand_members` (brand, user, role
+  `owner|manager|viewer`).
+
+**Tenant isolation** has two layers. Every service query still filters by the brand from
+`requireBrand(caller)`. Underneath, Postgres row-level security enforces the same rule for
+the `gsm_app`/`gsm_worker` roles, whatever the query says. See `rls.md`.

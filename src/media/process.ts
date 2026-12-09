@@ -1,13 +1,10 @@
-import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import sharp from 'sharp';
 import { ToolError } from '../lib/errors.js';
 import type { ImageRules } from '../rules/platforms.js';
-
-const run = promisify(execFile);
+import { probeVideoFile } from './video.js';
 
 export interface Probe {
   kind: 'image' | 'video';
@@ -78,45 +75,29 @@ export async function probe(buf: Buffer): Promise<Probe> {
   }
 }
 
+/** Videos are probed with the sandboxed ffprobe (forced demuxer, local file only). */
 async function probeVideo(buf: Buffer): Promise<Probe> {
   const dir = await mkdtemp(join(tmpdir(), 'gsm-probe-'));
   const file = join(dir, 'in');
   try {
-    await writeFile(file, buf);
-    const { stdout } = await run(
-      'ffprobe',
-      ['-v', 'error', '-print_format', 'json', '-show_streams', '-show_format', file],
-      { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 },
-    );
-    const info = JSON.parse(stdout) as {
-      streams?: Array<Record<string, unknown>>;
-      format?: { duration?: string; format_name?: string };
-    };
-    const v = info.streams?.find((s) => s.codec_type === 'video');
-    if (!v) throw unsupported();
-    const rot = Number((v.tags as Record<string, string> | undefined)?.rotate ?? 0);
-    const w = Number(v.width);
-    const h = Number(v.height);
-    const swap = Math.abs(rot) % 180 === 90;
-    const [num, den] = String(v.avg_frame_rate ?? '0/1')
-      .split('/')
-      .map(Number) as [number, number];
+    await writeFile(file, buf, { mode: 0o600 });
+    const v = await probeVideoFile(dir, file);
     return {
       kind: 'video',
-      mime: 'video/mp4',
-      width: swap ? h : w,
-      height: swap ? w : h,
-      durationMs: Math.round(Number(info.format?.duration ?? 0) * 1000),
+      mime: v.container.includes('matroska') ? 'video/webm' : 'video/mp4',
+      width: v.width,
+      height: v.height,
+      durationMs: v.durationMs,
       details: {
-        container: info.format?.format_name,
-        video_codec: v.codec_name,
-        fps: den ? Math.round((num / den) * 100) / 100 : null,
-        audio_codec: info.streams?.find((s) => s.codec_type === 'audio')?.codec_name ?? null,
+        container: v.container,
+        video_codec: v.videoCodec,
+        fps: Math.round(v.fps * 100) / 100,
+        has_audio: v.hasAudio,
       },
     };
   } catch (err) {
-    if (err instanceof ToolError) throw err;
-    throw unsupported();
+    if (err instanceof ToolError) throw unsupported();
+    throw err;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

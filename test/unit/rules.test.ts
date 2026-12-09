@@ -88,18 +88,21 @@ describe('validateForPlatform', () => {
       codes(validateForPlatform('instagram', { caption: 'x' }, [img({ width: 200, height: 250 })])),
     ).toEqual(['image_too_small']);
   });
-  it('enforces carousel maximums and rejects video for now', () => {
-    const many = Array.from({ length: 11 }, (_, i) => img({ id: `m${i}` }));
+  it('enforces carousel maximums and checks video length', () => {
+    // Instagram carousels take up to 20 items (content-publishing guide, checked 2026-12-08).
+    const twenty = Array.from({ length: 20 }, (_, i) => img({ id: `m${i}` }));
+    expect(codes(validateForPlatform('instagram', { caption: 'x' }, twenty))).toEqual([]);
+    const many = Array.from({ length: 21 }, (_, i) => img({ id: `m${i}` }));
     expect(codes(validateForPlatform('instagram', { caption: 'x' }, many))).toEqual([
       'too_many_media',
     ]);
     expect(
       codes(
         validateForPlatform('facebook', { caption: 'x' }, [
-          img({ kind: 'video', mime: 'video/mp4' }),
+          img({ kind: 'video', mime: 'video/mp4', durationMs: 500 }),
         ]),
       ),
-    ).toEqual(['video_not_supported_yet']);
+    ).toEqual(['video_too_short', 'needs_rendition']);
   });
   it('rejects empty posts and allows text-only Facebook and LinkedIn posts', () => {
     expect(codes(validateForPlatform('facebook', { caption: '  ' }, []))).toEqual(['empty_post']);

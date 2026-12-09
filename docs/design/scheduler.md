@@ -22,3 +22,17 @@ Code: `src/worker/publisher.ts`, `src/worker/run.ts`. Tests: `test/integration/p
 6. **Wake-up**: `create_post`/approvals `NOTIFY gsm_due`; the worker LISTENs and also polls
    every 5 s. Timezones are resolved at create time with luxon (DST gaps rejected with a fix,
    ambiguous times take the first occurrence and warn).
+
+## A publish call sent but never answered (review fix, Milestone A)
+
+The checkpoint marker `publish_call_at` is saved just before the irreversible call. If the
+call then fails with a temporary error (5xx, timeout, lost response), the platform may
+already have created the post. Before any later attempt sends again (an automatic retry or
+a `retry_post` on a failed target) the publisher asks the adapter's `reconcile`:
+`published` finishes the target with the existing post, `not_published` clears the marker
+and sends once more, `unknown` sets `needs_review`. Facebook videos are exempt: their finish
+call is safe to resend (`finishOnce`).
+
+The 6-hour lateness rule is skipped only once the irreversible step has started
+(`committed()`: marker, finished upload, or a post id). A partly uploaded post that waited
+through a pause is still marked missed rather than published days late.

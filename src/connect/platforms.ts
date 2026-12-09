@@ -1,5 +1,6 @@
 import { AdapterError, readJson, type FetchFn } from '../adapters/types.js';
 import { graphError } from '../adapters/meta/graph.js';
+import { registerToken } from '../lib/secrets.js';
 
 /**
  * "Connect account" OAuth for Meta and LinkedIn (from social-studio, extended).
@@ -20,6 +21,8 @@ export const META_SCOPES = [
   'instagram_content_publish',
   'instagram_manage_comments',
   'instagram_manage_insights',
+  // DELETE /{ig-media-id} needs this one (developers.facebook.com/docs/instagram-platform/instagram-graph-api/reference/ig-media#deleting).
+  'instagram_manage_contents',
 ];
 
 export interface MetaPage {
@@ -49,44 +52,48 @@ export class MetaConnect {
     u.searchParams.set('state', state);
     u.searchParams.set('response_type', 'code');
     // Facebook Login for Business uses a saved configuration instead of a scope list.
-    // VERIFY: Facebook Login for Business takes config_id in place of scope for user-token configurations.
+    // Verified 2026-12-08: "config_id has replaced scope" for User-token configurations
+    // (developers.facebook.com/docs/facebook-login/facebook-login-for-business).
     if (this.configId) u.searchParams.set('config_id', this.configId);
     else u.searchParams.set('scope', META_SCOPES.join(','));
     return u.toString();
   }
 
-  /** Code → short-lived user token → long-lived user token (~60 days). */
+  /**
+   * Code → short-lived user token → long-lived user token (~60 days). Both calls are the
+   * documented GETs (developers.facebook.com/docs/facebook-login/guides/advanced/manual-flow and
+   * .../access-tokens/get-long-lived). The app secret is in the query string of a server-to-server
+   * TLS request; these URLs are never logged (graphError carries only Meta's error body).
+   */
   async exchangeCode(code: string, redirectUri: string): Promise<string> {
     const u1 = new URL(this.graph('/oauth/access_token'));
     u1.searchParams.set('client_id', this.appId);
     u1.searchParams.set('redirect_uri', redirectUri);
+    u1.searchParams.set('client_secret', this.appSecret);
     u1.searchParams.set('code', code);
-    // VERIFY: /oauth/access_token accepts client_secret in a POST form body (keeps it out of URLs and logs).
-    const r1 = await this.fetchFn(u1, {
-      method: 'POST',
-      body: new URLSearchParams({ client_secret: this.appSecret }),
-    });
+    const r1 = await this.fetchFn(u1, { method: 'GET' });
     const b1 = await readJson(r1);
     if (!r1.ok || typeof b1.access_token !== 'string')
       throw graphError(r1.status, b1, 'Meta login');
+    registerToken(b1.access_token);
 
-    const r2 = await this.fetchFn(this.graph('/oauth/access_token'), {
-      method: 'POST',
-      body: new URLSearchParams({
-        grant_type: 'fb_exchange_token',
-        client_id: this.appId,
-        client_secret: this.appSecret,
-        fb_exchange_token: b1.access_token,
-      }),
-    });
+    const u2 = new URL(this.graph('/oauth/access_token'));
+    u2.searchParams.set('grant_type', 'fb_exchange_token');
+    u2.searchParams.set('client_id', this.appId);
+    u2.searchParams.set('client_secret', this.appSecret);
+    u2.searchParams.set('fb_exchange_token', b1.access_token);
+    const r2 = await this.fetchFn(u2, { method: 'GET' });
     const b2 = await readJson(r2);
     if (!r2.ok || typeof b2.access_token !== 'string')
       throw graphError(r2.status, b2, 'Meta token exchange');
+    registerToken(b2.access_token);
     return b2.access_token;
   }
 
   /** Pages the user manages, with Page tokens and any linked Instagram professional account. */
-  // VERIFY: Page tokens derived from a long-lived user token do not expire (stored without expiry; daily health check catches revocation).
+  // Verified 2026-12-08: "Long-lived Page access token do not have an expiration date and only
+  // expire or are invalidated under certain conditions" (.../access-tokens/get-long-lived). Stored
+  // without expiry; the daily health check catches revocation.
   async listPages(userToken: string): Promise<MetaPage[]> {
     const out: MetaPage[] = [];
     const first = new URL(this.graph('/me/accounts'));
@@ -109,7 +116,7 @@ export class MetaConnect {
         out.push({
           id: p.id,
           name: p.name,
-          accessToken: p.access_token,
+          accessToken: (registerToken(p.access_token), p.access_token),
           ...(p.instagram_business_account ? { instagram: p.instagram_business_account } : {}),
         });
       }
@@ -168,6 +175,8 @@ export class LinkedInConnect {
         'Try connecting again.',
       );
     }
+    registerToken(body.access_token);
+    if (typeof body.refresh_token === 'string') registerToken(body.refresh_token);
     const now = Date.now();
     const me = await this.fetchFn('https://api.linkedin.com/v2/userinfo', {
       headers: { Authorization: `Bearer ${body.access_token}` },

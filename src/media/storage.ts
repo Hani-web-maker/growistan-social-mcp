@@ -5,6 +5,10 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import type { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import type { Config } from '../config.js';
 
 /**
@@ -21,8 +25,15 @@ export interface Storage {
   putPublic(key: string, body: Buffer, mime: string): Promise<string>;
   getPublic(key: string): Promise<Buffer>;
   deletePublic(key: string): Promise<void>;
+  deletePrivate(key: string): Promise<void>;
   publicUrl(key: string): string;
   healthy(): Promise<boolean>;
+  /** Stream a private object to a local file (videos never sit whole in memory here). */
+  getPrivateToFile(key: string, path: string): Promise<void>;
+  /** Stream a local file to the public bucket; returns its public URL. */
+  putPublicFile(key: string, path: string, mime: string): Promise<string>;
+  /** Bytes [start, end) of a public object: chunked uploads read one part at a time. */
+  getPublicRange(key: string, start: number, end: number): Promise<Buffer>;
 }
 
 export class S3Storage implements Storage {
@@ -79,6 +90,10 @@ export class S3Storage implements Storage {
     await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.S3_BUCKET_PUBLIC, Key: key }));
   }
 
+  async deletePrivate(key: string): Promise<void> {
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.cfg.S3_BUCKET_PRIVATE, Key: key }));
+  }
+
   publicUrl(key: string): string {
     return `${this.cfg.MEDIA_PUBLIC_BASE_URL}/${key}`;
   }
@@ -90,6 +105,41 @@ export class S3Storage implements Storage {
     } catch {
       return false;
     }
+  }
+
+  async getPrivateToFile(key: string, path: string): Promise<void> {
+    const res = await this.s3.send(
+      new GetObjectCommand({ Bucket: this.cfg.S3_BUCKET_PRIVATE, Key: key }),
+    );
+    if (!res.Body) throw new Error(`Object ${key} has no body.`);
+    await pipeline(res.Body as Readable, createWriteStream(path, { mode: 0o600 }));
+  }
+
+  async putPublicFile(key: string, path: string, mime: string): Promise<string> {
+    const { size } = await stat(path);
+    await this.s3.send(
+      new PutObjectCommand({
+        Bucket: this.cfg.S3_BUCKET_PUBLIC,
+        Key: key,
+        Body: createReadStream(path),
+        ContentLength: size,
+        ContentType: mime,
+        CacheControl: 'public, max-age=31536000, immutable',
+      }),
+    );
+    return this.publicUrl(key);
+  }
+
+  async getPublicRange(key: string, start: number, end: number): Promise<Buffer> {
+    const res = await this.s3.send(
+      new GetObjectCommand({
+        Bucket: this.cfg.S3_BUCKET_PUBLIC,
+        Key: key,
+        Range: `bytes=${start}-${end - 1}`,
+      }),
+    );
+    if (!res.Body) throw new Error(`Object ${key} has no body.`);
+    return Buffer.from(await res.Body.transformToByteArray());
   }
 
   private async get(bucket: string, key: string): Promise<Buffer> {
@@ -126,10 +176,22 @@ export class MemoryStorage implements Storage {
   async deletePublic(key: string): Promise<void> {
     this.pub.delete(key);
   }
+  async deletePrivate(key: string): Promise<void> {
+    this.priv.delete(key);
+  }
   publicUrl(key: string): string {
     return `${this.base}/${key}`;
   }
   async healthy(): Promise<boolean> {
     return true;
+  }
+  async getPrivateToFile(key: string, path: string): Promise<void> {
+    await writeFile(path, await this.getPrivate(key), { mode: 0o600 });
+  }
+  async putPublicFile(key: string, path: string, mime: string): Promise<string> {
+    return this.putPublic(key, await readFile(path), mime);
+  }
+  async getPublicRange(key: string, start: number, end: number): Promise<Buffer> {
+    return Buffer.from((await this.getPublic(key)).subarray(start, end));
   }
 }

@@ -3,6 +3,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Deps } from '../context.js';
 import { tx } from '../db/pool.js';
 import { audit, one } from '../db/repo.js';
+import { withScope } from '../db/scope.js';
+import { LINK_PRINCIPAL } from './approve-routes.js';
 import { DRIVE_SCOPES, GoogleClient } from '../connect/google.js';
 import { LinkedInConnect, MetaConnect, type MetaPage } from '../connect/platforms.js';
 import { sha256Hex } from '../lib/crypto.js';
@@ -75,6 +77,10 @@ export function connectRoutes(deps: Deps): Router {
     );
   };
 
+  /** RLS scope of one connect link: the page sees that link's brand only. */
+  const inLinkScope = <T>(st: { link_id: string; brand_id: string }, fn: () => Promise<T>) =>
+    withScope({ user: LINK_PRINCIPAL, link: `connect:${st.link_id}`, brandId: st.brand_id }, fn);
+
   async function consumeLink(c: Parameters<typeof one>[0], id: string): Promise<boolean> {
     const row = await one(
       c,
@@ -87,9 +93,16 @@ export function connectRoutes(deps: Deps): Router {
   r.get('/connect/:token', async (req, res) => {
     if (!/^cl_[A-Za-z0-9_-]{20,80}$/.test(req.params.token))
       return fail(res, 'This link is not valid.', 404);
-    const link = await one<LinkRow>(deps.db, 'SELECT * FROM connect_links WHERE token_hash = $1', [
-      sha256Hex(req.params.token),
-    ]);
+    const ref = await one<{ id: string; brand_id: string }>(
+      deps.db,
+      'SELECT id, brand_id FROM link_resolve_connect($1)',
+      [sha256Hex(req.params.token)],
+    );
+    const link = ref
+      ? await inLinkScope({ link_id: ref.id, brand_id: ref.brand_id }, () =>
+          one<LinkRow>(deps.db, 'SELECT * FROM connect_links WHERE id = $1', [ref.id]),
+        )
+      : undefined;
     if (!link || link.used_at || link.expires_at.getTime() < deps.now().getTime())
       return fail(res, 'This link has expired or was already used.', 410);
     const st: ConnectState = { link_id: link.id, brand_id: link.brand_id, platform: link.platform };
@@ -137,9 +150,9 @@ export function connectRoutes(deps: Deps): Router {
         ...st,
         pages: deps.enc.encrypt(JSON.stringify(pages), `meta_select:${st.link_id}`),
       });
-      const brand = await one<{ name: string }>(deps.db, 'SELECT name FROM brands WHERE id = $1', [
-        st.brand_id,
-      ]);
+      const brand = await inLinkScope(st, () =>
+        one<{ name: string }>(deps.db, 'SELECT name FROM brands WHERE id = $1', [st.brand_id]),
+      );
       const items = pages
         .map(
           (p, i) =>
@@ -174,41 +187,43 @@ export function connectRoutes(deps: Deps): Router {
       .map((i) => pages[i]!);
     if (chosen.length === 0) return fail(res, 'No Page was selected.');
     const connected: string[] = [];
-    const ok = await tx(deps.db, async (c) => {
-      if (!(await consumeLink(c, st.link_id))) return false;
-      for (const p of chosen) {
-        await upsertAccount(c, deps, {
-          brandId: st.brand_id,
-          platform: 'facebook',
-          remoteId: p.id,
-          displayName: p.name,
-          token: p.accessToken,
-          meta: { connected_via: 'meta' },
-        });
-        connected.push(`Facebook: ${p.name}`);
-        if (p.instagram) {
+    const ok = await inLinkScope(st, () =>
+      tx(deps.db, async (c) => {
+        if (!(await consumeLink(c, st.link_id))) return false;
+        for (const p of chosen) {
           await upsertAccount(c, deps, {
             brandId: st.brand_id,
-            platform: 'instagram',
-            remoteId: p.instagram.id,
-            displayName: p.instagram.username ? `@${p.instagram.username}` : p.name,
-            username: p.instagram.username ?? null,
+            platform: 'facebook',
+            remoteId: p.id,
+            displayName: p.name,
             token: p.accessToken,
-            meta: { page_id: p.id },
+            meta: { connected_via: 'meta' },
           });
-          connected.push(`Instagram: @${p.instagram.username ?? p.instagram.id}`);
+          connected.push(`Facebook: ${p.name}`);
+          if (p.instagram) {
+            await upsertAccount(c, deps, {
+              brandId: st.brand_id,
+              platform: 'instagram',
+              remoteId: p.instagram.id,
+              displayName: p.instagram.username ? `@${p.instagram.username}` : p.name,
+              username: p.instagram.username ?? null,
+              token: p.accessToken,
+              meta: { page_id: p.id },
+            });
+            connected.push(`Instagram: @${p.instagram.username ?? p.instagram.id}`);
+          }
         }
-      }
-      await audit(c, {
-        brandId: st.brand_id,
-        actor: SYSTEM,
-        action: 'account.connect',
-        target: 'facebook',
-        result: 'ok',
-        detail: { connected },
-      });
-      return true;
-    });
+        await audit(c, {
+          brandId: st.brand_id,
+          actor: SYSTEM,
+          action: 'account.connect',
+          target: 'facebook',
+          result: 'ok',
+          detail: { connected },
+        });
+        return true;
+      }),
+    );
     if (!ok) return fail(res, 'This link has expired or was already used.', 410);
     return page(
       res,
@@ -229,28 +244,30 @@ export function connectRoutes(deps: Deps): Router {
       );
     try {
       const t = await linkedin().exchangeCode(req.query.code, cb.linkedin);
-      const ok = await tx(deps.db, async (c) => {
-        if (!(await consumeLink(c, st.link_id))) return false;
-        await upsertAccount(c, deps, {
-          brandId: st.brand_id,
-          platform: 'linkedin',
-          remoteId: t.personUrn,
-          displayName: t.name,
-          token: t.token,
-          tokenExpiresAt: t.expiresAt,
-          refreshToken: t.refreshToken ?? null,
-          refreshExpiresAt: t.refreshExpiresAt ?? null,
-        });
-        await audit(c, {
-          brandId: st.brand_id,
-          actor: SYSTEM,
-          action: 'account.connect',
-          target: 'linkedin',
-          result: 'ok',
-          detail: { name: t.name },
-        });
-        return true;
-      });
+      const ok = await inLinkScope(st, () =>
+        tx(deps.db, async (c) => {
+          if (!(await consumeLink(c, st.link_id))) return false;
+          await upsertAccount(c, deps, {
+            brandId: st.brand_id,
+            platform: 'linkedin',
+            remoteId: t.personUrn,
+            displayName: t.name,
+            token: t.token,
+            tokenExpiresAt: t.expiresAt,
+            refreshToken: t.refreshToken ?? null,
+            refreshExpiresAt: t.refreshExpiresAt ?? null,
+          });
+          await audit(c, {
+            brandId: st.brand_id,
+            actor: SYSTEM,
+            action: 'account.connect',
+            target: 'linkedin',
+            result: 'ok',
+            detail: { name: t.name },
+          });
+          return true;
+        }),
+      );
       if (!ok) return fail(res, 'This link has expired or was already used.', 410);
       return page(
         res,
@@ -284,28 +301,30 @@ export function connectRoutes(deps: Deps): Router {
           res,
           'Drive read access was not granted. Open the link again and tick Google Drive.',
         );
-      const ok = await tx(deps.db, async (c) => {
-        if (!(await consumeLink(c, st.link_id))) return false;
-        await upsertAccount(c, deps, {
-          brandId: st.brand_id,
-          platform: 'google_drive',
-          remoteId: claims.email ?? claims.sub,
-          displayName: claims.email ?? 'Google Drive',
-          token: t.access_token,
-          tokenExpiresAt: new Date(deps.now().getTime() + t.expires_in * 1000),
-          refreshToken: t.refresh_token,
-          scopes: (t.scope ?? '').split(' '),
-        });
-        await audit(c, {
-          brandId: st.brand_id,
-          actor: SYSTEM,
-          action: 'account.connect',
-          target: 'google_drive',
-          result: 'ok',
-          detail: { email: claims.email },
-        });
-        return true;
-      });
+      const ok = await inLinkScope(st, () =>
+        tx(deps.db, async (c) => {
+          if (!(await consumeLink(c, st.link_id))) return false;
+          await upsertAccount(c, deps, {
+            brandId: st.brand_id,
+            platform: 'google_drive',
+            remoteId: claims.email ?? claims.sub,
+            displayName: claims.email ?? 'Google Drive',
+            token: t.access_token,
+            tokenExpiresAt: new Date(deps.now().getTime() + t.expires_in * 1000),
+            refreshToken: t.refresh_token,
+            scopes: (t.scope ?? '').split(' '),
+          });
+          await audit(c, {
+            brandId: st.brand_id,
+            actor: SYSTEM,
+            action: 'account.connect',
+            target: 'google_drive',
+            result: 'ok',
+            detail: { email: claims.email },
+          });
+          return true;
+        }),
+      );
       if (!ok) return fail(res, 'This link has expired or was already used.', 410);
       return page(
         res,

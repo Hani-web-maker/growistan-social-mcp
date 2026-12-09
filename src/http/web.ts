@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import type { Deps } from '../context.js';
 import { one } from '../db/repo.js';
 import { hmacHex, randomToken, safeEqual, sha256Hex } from '../lib/crypto.js';
+import { scrubSecrets } from '../lib/secrets.js';
 
 /** Escape for HTML text and attribute values. Every dynamic value in a page goes through this. */
 export function esc(v: unknown): string {
@@ -18,7 +19,12 @@ export const SECURITY_HEADERS: Record<string, string> = {
 };
 
 export function page(res: Response, status: number, title: string, body: string): void {
-  res.status(status).set(SECURITY_HEADERS).type('html').send(`<!doctype html>
+  res
+    .status(status)
+    .set(SECURITY_HEADERS)
+    .type('html')
+    .send(
+      scrubSecrets(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · Growistan Social</title>
 <style>
@@ -29,7 +35,8 @@ export function page(res: Response, status: number, title: string, body: string)
  button{font:inherit;padding:10px 18px;border-radius:8px;border:0;cursor:pointer;margin-right:8px}
  .ok{background:#1f7a4d;color:#fff} .no{background:#e8eaee;color:#1d2430} .warn{color:#9a4d00}
  img{max-width:100%;border-radius:8px} label{display:block;margin:8px 0} code{background:#eef0f3;padding:1px 5px;border-radius:4px}
-</style></head><body><main>${body}</main></body></html>`);
+</style></head><body><main>${body}</main></body></html>`),
+    );
 }
 
 // ---------- sessions (human approvers) ----------

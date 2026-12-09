@@ -55,6 +55,7 @@ App Dashboard → **Use cases** → _Customize_ on each one → add these permis
 | `instagram_content_publish` | publish images, carousels, Reels       |
 | `instagram_manage_comments` | first comment, replies, hide (Phase 3) |
 | `instagram_manage_insights` | IG insights (Phase 3)                  |
+| `instagram_manage_contents` | delete_published_post on Instagram     |
 
 ## 3. Facebook Login for Business → settings
 
@@ -90,9 +91,9 @@ this step: the server falls back to a plain `scope=` login when `META_LOGIN_CONF
 App Dashboard → **App settings → Basic**:
 
 - [ ] App domains: `social.growistan.com`
-- [ ] Privacy Policy URL: `https://growistan.com/privacy-policy` (must load publicly)
-- [ ] Terms of Service URL: `https://growistan.com/terms` (optional now, needed for App Review)
-- [ ] User data deletion: _Data deletion instructions URL_ → `https://growistan.com/data-deletion`
+- [ ] Privacy Policy URL: `https://social.growistan.com/legal/privacy` (served by our server)
+- [ ] Terms of Service URL: `https://social.growistan.com/legal/terms`
+- [ ] User data deletion: _Data deletion instructions URL_ → `https://social.growistan.com/legal/data-deletion`
 - [ ] App icon (1024×1024) and Category: _Business and pages_
 - [ ] Save. Copy the **App ID** and the **App Secret** (Show).
 

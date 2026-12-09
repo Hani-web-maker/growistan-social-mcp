@@ -24,7 +24,18 @@ Times are shown as `YYYY-MM-DD HH:mm Zone (UTC±hh:mm)` next to ISO UTC.
 | `import_media {brand, source, tags?, alt_text?}`            | `source`: `{type:"drive_folder", path:"Social/Photos", pick:"latest", limit:1}`, `{type:"drive_file", file_id}`, `{type:"url", url}` (https, public only), `{type:"base64", data}`. Dedupes by content. |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_media {brand, tag?, kind?, unused?, cursor?, limit?}` | Library, newest first.                                                                                                                                                                                  |
-| `prepare_media {brand, media_id, platforms}`                | Builds platform renditions now (otherwise done at publish time); returns public URLs and what was changed.                                                                                              |
+| `prepare_media {brand, media_id, platforms, format?}`       | Builds platform renditions now (otherwise done at publish time); returns public URLs and what was changed. Videos convert in the background: `status: processing` first, then `ready` (+ `cover_url`).  |
+
+## Platforms
+
+| Tool                              | What it does                                                                                                                                                                                                                                                                 |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `get_platform_rules {platforms?}` | Caption, hashtag, image, carousel and video limits per platform, plus API access: `live`, `development` (works within the platform's limits for unreviewed apps, explained in `access_notice`), `awaiting_api_approval` (drafts only; `issue_url`, `go_live`) or `disabled`. |
+
+A platform waiting for its API approval returns
+`{"error": "awaiting_api_approval", "details": {"platform", "issue"}}` from `get_connect_link`
+and from `create_post`/`update_post` for anything but a draft; a post already queued fails
+with the same code. See [design/access.md](design/access.md).
 
 ## Posts
 
@@ -35,6 +46,8 @@ Times are shown as `YYYY-MM-DD HH:mm Zone (UTC±hh:mm)` next to ISO UTC.
 | `cancel_post {post_id, reason?}`                                                                                                     | Cancels targets not yet published.                                                                                                                                                                                                                         |
 | `retry_post {target_id, confirm_not_published?}`                                                                                     | Retry a failed/missed target now; `needs_review` targets need `confirm_not_published: true` after a human checked the platform.                                                                                                                            |
 | `list_posts {brand?, status?, from?, to?, cursor?, limit?}`                                                                          | Posts with per-platform status.                                                                                                                                                                                                                            |
+| `delete_published_post {brand, post_id, platforms?, confirm, reason?, dry_run?}`                                                     | Removes a live post. Needs policy `can_delete` (off by default; turning it on needs a human) and `confirm` exactly `"DELETE <post_id>"`. Platforms that cannot delete return `not_supported_by_platform` + `doc_url`. Idempotent.                          |
+| `get_metrics {post_id, live?}`                                                                                                       | Readings at 1 h, 24 h and 7 d after publishing (views, reach, reactions, comments, shares, saves, clicks + raw platform metrics); `live` also reads now. LinkedIn profiles: `not_supported_by_platform`.                                                   |
 | `get_post {post_id}`                                                                                                                 | Status per platform, live URLs, errors with fixes, warnings.                                                                                                                                                                                               |
 
 ## Control

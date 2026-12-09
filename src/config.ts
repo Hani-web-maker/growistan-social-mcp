@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { registerSecret, urlPassword } from './lib/secrets.js';
 
 const bool = z
   .enum(['true', 'false', '1', '0', ''])
@@ -79,7 +80,14 @@ const EnvSchema = z.object({
   META_APP_ID: optionalString,
   META_APP_SECRET: optionalString,
   META_LOGIN_CONFIG_ID: optionalString,
-  // VERIFY: Graph API v26.0 is current and supports every call we make (developers.facebook.com/docs/graph-api/changelog).
+  /**
+   * Meta App Review state (src/rules/access.ts). `development` (the default): the app is in
+   * Development mode, only people with a role on it can connect. `approved`: Live mode.
+   * `pending`: no live calls at all.
+   */
+  META_APP_REVIEW: z.enum(['pending', 'development', 'approved']).default('development'),
+  // Verified 2026-12-08 (developers.facebook.com/docs/graph-api/changelog/): v26.0 introduced
+  // 2026-07-29, available until TBD; v27.0 (2026-11-04) is the latest. Raise after testing.
   META_GRAPH_VERSION: z
     .string()
     .regex(/^v\d+\.\d+$/)
@@ -87,11 +95,21 @@ const EnvSchema = z.object({
 
   LINKEDIN_CLIENT_ID: optionalString,
   LINKEDIN_CLIENT_SECRET: optionalString,
-  // VERIFY: LinkedIn-Version 202609 is active (versions retire after ~1 year; learn.microsoft.com/linkedin/marketing/versioning).
+  // Verified 2026-12-08 (learn.microsoft.com/en-us/linkedin/marketing/versioning): versions are
+  // supported for at least one year; latest is 202611, so 202609 is active until at least 2027-09.
   LINKEDIN_API_VERSION: z
     .string()
     .regex(/^\d{6}$/)
     .default('202609'),
+
+  /** Shown on /legal/* pages (the privacy policy, terms and data-deletion pages). */
+  LEGAL_ENTITY_NAME: z.string().min(1).max(200).default('Growistan Ventures'),
+  /** Contact address on the legal pages; without it they point to growistan.com. */
+  LEGAL_CONTACT_EMAIL: z
+    .string()
+    .email()
+    .optional()
+    .or(z.literal('').transform(() => undefined)),
 
   /** Engage the global kill switch from the environment (cannot be cleared by Claude). */
   GLOBAL_KILL_SWITCH: bool,
@@ -99,8 +117,25 @@ const EnvSchema = z.object({
   ENABLE_MOCK_PLATFORM: bool,
 
   MCP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(120),
+  /** Per client IP, before any authentication or database work: every public endpoint. */
+  IP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(300),
+  /** Per client IP on sign-in, token, registration, connect and approval endpoints. */
+  IP_AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(30),
   WORKER_POLL_MS: z.coerce.number().int().min(250).default(5000),
   WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(4),
+  /** Video conversions run at the same time (each uses VIDEO_THREADS cores). */
+  VIDEO_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
+  VIDEO_THREADS: z.coerce.number().int().min(1).max(16).default(2),
+  /** Wall-clock limit for one conversion; the process is killed after it. */
+  VIDEO_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(10_000)
+    .default(25 * 60_000),
+  /** Address-space limit for ffmpeg (prlimit --as). */
+  VIDEO_MEMORY_MB: z.coerce.number().int().min(256).default(4096),
+  /** Scratch directory for conversions (deleted after each job). Default: the OS temp dir. */
+  VIDEO_TMP_DIR: optionalString,
 
   SMTP_URL: optionalString,
   ALERT_EMAIL_TO: optionalString,
@@ -116,6 +151,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid environment configuration:\n${issues.join('\n')}`);
   }
   const cfg = parsed.data;
+  // Everything secret in the config is scrubbed from any text that leaves the process.
+  for (const s of [
+    cfg.SESSION_SECRET,
+    cfg.GOOGLE_CLIENT_SECRET,
+    cfg.S3_SECRET_ACCESS_KEY,
+    cfg.META_APP_SECRET,
+    cfg.LINKEDIN_CLIENT_SECRET,
+    urlPassword(cfg.DATABASE_URL),
+    urlPassword(cfg.REDIS_URL),
+    ...cfg.ENCRYPTION_KEYS.split(',').map((p) => p.slice(p.indexOf(':') + 1).trim()),
+  ])
+    registerSecret(s);
   if (cfg.NODE_ENV === 'production') {
     if (cfg.ENABLE_MOCK_PLATFORM)
       throw new Error('ENABLE_MOCK_PLATFORM must be false in production.');

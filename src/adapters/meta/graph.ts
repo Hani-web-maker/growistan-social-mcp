@@ -60,6 +60,9 @@ export function graphError(
   );
 }
 
+/** Part size for rupload uploads: bounds memory per upload. */
+export const RUPLOAD_PART_BYTES = 32 * 1024 * 1024;
+
 export class Graph {
   constructor(
     readonly version: string,
@@ -103,6 +106,89 @@ export class Graph {
       what,
     );
     const json = await readJson(res);
+    if (!res.ok || json.error) throw graphError(res.status, json, what);
+    return json;
+  }
+
+  /** POST to graph-video.facebook.com (chunked video uploads go to this host). */
+  async postVideo(
+    path: string,
+    token: string,
+    params: Record<string, string> | FormData,
+    what: string,
+  ): Promise<Record<string, unknown>> {
+    const body = params instanceof FormData ? params : new URLSearchParams(params);
+    const res = await call(
+      this.fetchFn,
+      `https://graph-video.facebook.com/${this.version}${path}`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body },
+      what,
+    );
+    const json = await readJson(res);
+    if (!res.ok || json.error) throw graphError(res.status, json, what);
+    return json;
+  }
+
+  /**
+   * Upload bytes to Meta's resumable upload host (rupload.facebook.com), used by Facebook
+   * Reels and Instagram resumable video containers. `offset` + `file_size` headers say where
+   * this body starts in the file, so an interrupted upload is resent from the same session.
+   */
+  /**
+   * Send a whole file to rupload in parts read one at a time (never the whole video in
+   * memory). Each part carries its byte offset; Meta's Reels guide resumes an interrupted
+   * upload the same way, by sending from the offset again.
+   */
+  async ruploadFile(
+    path: string,
+    token: string,
+    file: { bytes: number; readRange(start: number, end: number): Promise<Buffer> },
+    what: string,
+  ): Promise<void> {
+    for (let start = 0; start < file.bytes; start += RUPLOAD_PART_BYTES) {
+      const end = Math.min(file.bytes, start + RUPLOAD_PART_BYTES);
+      await this.rupload(path, token, await file.readRange(start, end), start, file.bytes, what);
+    }
+  }
+
+  async rupload(
+    path: string,
+    token: string,
+    body: Buffer,
+    offset: number,
+    fileSize: number,
+    what: string,
+  ): Promise<Record<string, unknown>> {
+    const res = await call(
+      this.fetchFn,
+      `https://rupload.facebook.com${path}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `OAuth ${token}`,
+          offset: String(offset),
+          file_size: String(fileSize),
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(body),
+        signal: AbortSignal.timeout(15 * 60_000),
+      },
+      what,
+    );
+    const json = await readJson(res);
+    // rupload reports failures as { debug_info: { retriable, type, message } }.
+    const dbg = json.debug_info as { retriable?: boolean; message?: string } | undefined;
+    if (dbg) {
+      throw new AdapterError(
+        dbg.retriable ? 'retryable' : 'invalid',
+        `${what}: ${dbg.message ?? 'upload failed'}`,
+        dbg.retriable
+          ? 'Will retry the upload automatically.'
+          : 'Meta rejected the video file. Re-export it as MP4 (H.264/AAC) and post again.',
+        undefined,
+        'meta_upload',
+      );
+    }
     if (!res.ok || json.error) throw graphError(res.status, json, what);
     return json;
   }
