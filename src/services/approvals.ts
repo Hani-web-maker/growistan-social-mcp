@@ -38,7 +38,7 @@ export async function createApproval(
   }
   const row = await c.query<{ id: string }>(
     `INSERT INTO approvals (brand_id, kind, subject_id, token_hash, token_ciphertext, payload, requested_by, expires_at)
-     VALUES ($1, $2, $3, $4, $8, $5, $6, now() + make_interval(days => $7)) RETURNING id`,
+     VALUES ($1, $2, $3, $4, $8, $5, $6, $9::timestamptz + make_interval(days => $7)) RETURNING id`,
     [
       p.brandId,
       p.kind,
@@ -48,6 +48,7 @@ export async function createApproval(
       p.requestedBy.email ? `${p.requestedBy.id} (${p.requestedBy.email})` : p.requestedBy.id,
       APPROVAL_TTL_DAYS,
       deps.enc.encrypt(token, `approval:${p.brandId}`),
+      deps.now(),
     ],
   );
   return { id: row.rows[0]!.id, url: `${deps.cfg.PUBLIC_BASE_URL}/approve/${token}` };
