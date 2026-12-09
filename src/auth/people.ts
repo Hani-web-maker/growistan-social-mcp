@@ -55,25 +55,19 @@ export async function roleOn(deps: Pick<Deps, 'db'>, brandId: string): Promise<R
   return row?.role ?? null;
 }
 
-/** Whether the current scope is an agency admin. */
-export async function isAdmin(deps: Pick<Deps, 'db'>): Promise<boolean> {
-  const row = await one<{ ok: boolean }>(deps.db, 'SELECT app_is_admin() AS ok');
-  return row?.ok === true;
-}
-
 /**
  * Build the caller for one MCP request from the person behind the token. Read fresh on every
  * request, so removing someone from a brand takes effect on their next call.
  */
 export async function callerFor(deps: Pick<Deps, 'db'>, actor: Actor): Promise<Caller> {
   const user = principalOf(actor);
-  const row = await withScope({ user }, () =>
+  const row = (await withScope({ user }, () =>
     one<{ admin: boolean; brands: string[] }>(
       deps.db,
-      'SELECT app_is_admin() AS admin, app_visible_brands()::text[] AS brands',
+      "SELECT app_is_admin() AS admin, coalesce(app_visible_brands()::text[], '{}') AS brands",
     ),
-  );
-  return { actor, brandAccess: row?.admin ? 'all' : (row?.brands ?? []) };
+  ))!;
+  return { actor, brandAccess: row.admin ? 'all' : row.brands };
 }
 
 /** The role a tool needs, and a clear error when the caller lacks it on this brand. */

@@ -73,6 +73,20 @@ jobs:
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 \
             git /repo --redact --verbose --exit-code 1
 
+  dependency-audit:
+    name: Dependency audit (pnpm audit)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Production dependencies, high and critical advisories fail the build
+        run: pnpm audit --prod --audit-level high
+      - name: All dependencies (report only)
+        run: pnpm audit || true
+
   docker:
     name: Docker build + full-stack smoke test
     runs-on: ubuntu-24.04
@@ -112,6 +126,24 @@ jobs:
             await closeGraphics();
             console.log('graphics ok', p.png.length);"
           docker compose exec -T worker sh -c 'fc-list | grep -q Inter && fc-list | grep -q DejaVu && ffmpeg -hide_banner -filters | grep -q sidechaincompress && echo fonts+ffmpeg ok'
+      - name: Containers are contained (no capabilities, no privilege gain, limits, prlimit works)
+        run: |
+          for svc in app worker; do
+            id=$(docker compose ps -q "$svc")
+            docker inspect "$id" --format '{{json .HostConfig.CapDrop}} {{json .HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{.HostConfig.Memory}}' | tee /dev/stderr \
+              | grep -q '\["ALL"\] \["no-new-privileges:true"\] 512 [1-9]'
+            test "$(docker compose exec -T "$svc" id -u)" != 0
+          done
+          docker compose exec -T worker prlimit --as=1073741824 --cpu=10 --fsize=1048576 --nofile=64 --core=0 -- ffmpeg -hide_banner -version | head -1
+          docker compose exec -T worker node --input-type=module -e "
+            const m = await import('/app/dist/media/sandbox.js');
+            if (!m.sandboxHasLimits()) throw new Error('prlimit missing: ffmpeg would run without limits');
+            console.log('sandbox limits ok');"
+      - name: Image scan with Trivy (critical fixable vulnerabilities fail the build)
+        run: |
+          T="docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v $HOME/.cache/trivy:/root/.cache aquasec/trivy:0.58.1"
+          $T image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 growistan-social-mcp:latest
+          $T image --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 growistan-social-mcp:latest
       - name: No owner or backup secret inside the app and worker containers
         run: |
           for svc in app worker; do

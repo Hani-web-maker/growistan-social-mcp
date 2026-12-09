@@ -7,7 +7,8 @@
 import request from 'supertest';
 import type { Express } from 'express';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { callerFor, personAllowed } from '../../src/auth/people.js';
+import { callerFor, personAllowed, requireRole } from '../../src/auth/people.js';
+import { withScope } from '../../src/db/scope.js';
 import type { Caller } from '../../src/context.js';
 import { createApp } from '../../src/http/app.js';
 import { sha256Hex } from '../../src/lib/crypto.js';
@@ -93,6 +94,15 @@ describe('who may sign in', () => {
     const other = await client.call('get_brand', { brand: 'other-brand' });
     expect(other.body.error).toBe('brand_not_found');
     expect((await callerFor(deps, claude.actor)).brandAccess).toBe('all');
+  });
+
+  it('someone with no brand gets no access, and a role check names the brand as closed', async () => {
+    const stranger = { id: 'c', type: 'claude' as const, email: 'stranger@example.com' };
+    expect((await callerFor(deps, stranger)).brandAccess).toEqual([]);
+    const e = await withScope({ user: 'stranger@example.com' }, () =>
+      requireRole(deps, brandId, 'viewer'),
+    ).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: 'forbidden', message: 'You cannot access this brand.' });
   });
 });
 

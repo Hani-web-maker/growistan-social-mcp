@@ -237,12 +237,32 @@ export async function renderPdf(html: string, o: GraphicsOptions): Promise<Buffe
     });
     try {
       const page = await ctx.newPage();
+      const started = Date.now();
       await page.setContent(html, { waitUntil: 'load', timeout: o.timeoutMs });
-      return await page.pdf({
-        format: 'A4',
-        printBackground: true,
-        margin: { top: '0', bottom: '0', left: '0', right: '0' },
+      // page.pdf has no timeout of its own: past the deadline the context is closed, which
+      // ends the print and frees the render slot.
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => {
+            void ctx.close().catch(() => undefined);
+            reject(new Error(`Timeout ${o.timeoutMs}ms exceeded while printing.`));
+          },
+          Math.max(1, o.timeoutMs - (Date.now() - started)),
+        );
       });
+      try {
+        return await Promise.race([
+          page.pdf({
+            format: 'A4',
+            printBackground: true,
+            margin: { top: '0', bottom: '0', left: '0', right: '0' },
+          }),
+          deadline,
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     } finally {
       await ctx.close();
     }
