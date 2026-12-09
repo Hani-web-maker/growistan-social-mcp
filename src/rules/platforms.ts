@@ -744,6 +744,7 @@ export const RULES: Record<string, PlatformRules> = {
     rate_limits: [],
     notes: [
       'Off unless X_ENABLED=true (X API access is paid). Write limits depend on the X plan; a 429 is retried after x-rate-limit-reset.',
+      'X counts every link as 23 characters and some characters (for example CJK and emoji) as 2, so keep X captions well under 280 when they hold links; X refuses an over-long post and the target fails with its message.',
     ],
   },
   mock: {
