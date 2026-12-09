@@ -1,0 +1,51 @@
+# Weekly dependency updates, grouped so each week brings at most a few PRs. Every PR runs the
+# full CI (tests, coverage gates, audit, Trivy, CodeQL) before it can be merged.
+version: 2
+updates:
+  - package-ecosystem: npm # pnpm-lock.yaml is supported under the npm ecosystem
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '05:00'
+      timezone: Asia/Karachi
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    commit-message:
+      prefix: 'chore(deps)'
+    groups:
+      production:
+        dependency-type: production
+        update-types: [minor, patch]
+      development:
+        dependency-type: development
+        update-types: [minor, patch]
+    # Major versions still arrive, one PR each, so breaking changes are reviewed on their own.
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '05:00'
+      timezone: Asia/Karachi
+    labels: [dependencies]
+    commit-message:
+      prefix: 'ci(deps)'
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '05:00'
+      timezone: Asia/Karachi
+    labels: [dependencies]
+    commit-message:
+      prefix: 'build(deps)'
+    groups:
+      images:
+        patterns: ['*']
