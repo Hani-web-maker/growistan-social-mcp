@@ -1,0 +1,33 @@
+# TLS certificates are obtained automatically (no ACME account email needed).
+
+{$SERVER_DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+	request_body {
+		max_size 25MB
+	}
+	# Tool calls may run up to ~4 minutes (Claude's per-call limit).
+	reverse_proxy app:3000 {
+		transport http {
+			read_timeout 300s
+			write_timeout 300s
+		}
+	}
+}
+
+# Public renditions (Instagram fetches images from here). Garage's web endpoint serves the
+# bucket whose name equals the Host header, so the public bucket is named after this domain.
+{$MEDIA_DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+	@write not method GET HEAD
+	respond @write 405
+	reverse_proxy garage:3902
+}

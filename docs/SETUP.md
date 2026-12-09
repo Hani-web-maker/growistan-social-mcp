@@ -1,3 +1,89 @@
-# SETUP
+# Setup / Setup guide
 
-_Being written in Phase 1._
+Har step Roman Urdu aur English dono mein hai. Every step is in Roman Urdu and English.
+Secrets (App Secret, client secrets) **sirf server ki `.env` mein jaate hain**: chat, GitHub ya
+email mein kabhi paste na karein. Secrets go **only into the server `.env`**: never paste them in
+chat, GitHub or email.
+
+## 1. VPS + DNS
+
+1. Hetzner Cloud → CX33 (fallback CPX32), Ubuntu 24.04, Falkenstein. SSH key add karein / add your SSH key.
+2. DNS (jahan growistan.com ka DNS hai / wherever growistan.com DNS lives):
+   - `A social.growistan.com → <VPS IPv4>`
+   - `A media.growistan.com → <VPS IPv4>`
+   - (IPv6 ho to `AAAA` bhi / add `AAAA` records too if you use IPv6.)
+3. Server par / On the server:
+   ```bash
+   ssh root@<VPS IP>
+   ```
+   ```bash
+   apt-get update && apt-get install -y git
+   ```
+   GitHub se read-only deploy key banayein (repo → Settings → Deploy keys) ya HTTPS token;
+   phir clone / Create a read-only deploy key, then clone:
+   ```bash
+   git clone git@github.com:Hani-web-maker/growistan-social-mcp.git /opt/growistan-social-mcp
+   ```
+
+## 2. Google Cloud (sign-in + Drive)
+
+1. https://console.cloud.google.com → new project "Growistan Social".
+2. **APIs & Services → Library → Google Drive API → Enable.**
+3. **OAuth consent screen** (Google Auth Platform): External; app name "Growistan Social";
+   scopes: `openid`, `email`, `https://www.googleapis.com/auth/drive.readonly`.
+   **Publishing status: In production** (Testing mode mein refresh token 7 din mein expire
+   hota hai / in Testing mode refresh tokens expire after 7 days). Verification ki zaroorat
+   nahi apne istemal ke liye: Google "unverified app" warning dikhayega → _Advanced → Go to
+   Growistan Social_. / No verification needed for internal use; click through the
+   "unverified app" warning (drive.readonly is a restricted scope; unverified apps are capped at 100 users).
+4. **Credentials → Create OAuth client ID → Web application**. Authorized redirect URIs:
+   - `https://social.growistan.com/auth/google/callback`
+   - `https://social.growistan.com/connect/google/callback`
+5. Client ID aur secret `.env` mein: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
+
+## 3. Meta (Facebook Page + Instagram)
+
+Full checklist: [setup/META-APP.md](setup/META-APP.md). Result: `META_APP_ID`,
+`META_APP_SECRET`, `META_LOGIN_CONFIG_ID` in `.env`. Development mode is enough for our own
+Pages (everyone who connects must have a role on the app); App Review is needed for client
+Pages (GitHub issue "Meta App Review").
+
+## 4. LinkedIn (personal profile)
+
+1. https://www.linkedin.com/developers/apps → Create app (needs a LinkedIn Page as the app's company; use Growistan's).
+2. **Products**: add **Share on LinkedIn** and **Sign In with LinkedIn using OpenID Connect**.
+3. **Auth → Authorized redirect URLs**: `https://social.growistan.com/connect/linkedin/callback`.
+4. `.env`: `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET`. Member tokens ~60 din chalte hain;
+   phir reconnect / tokens last ~60 days, then reconnect (list_accounts warns ahead).
+
+## 5. Install (one command)
+
+```bash
+cd /opt/growistan-social-mcp && ./deploy/install.sh
+```
+
+Pehli dafa script `.env` banati hai, secrets generate karti hai aur batati hai kaunsi values
+bharni hain; unhein `nano .env` se bharein aur script dobara chalayein.
+/ The first run creates `.env`, generates secrets and lists the values you must fill in; edit
+`.env` and run it again. It then sets up Garage storage, builds, starts everything and waits
+for `/health`. Caddy gets TLS certificates automatically once DNS points at the server.
+
+Check: `https://social.growistan.com/health` → `{"ok":true,...}`.
+
+## 6. Automatic deploys from GitHub (optional)
+
+On your laptop, create a deploy-only key:
+
+```bash
+ssh-keygen -t ed25519 -f growistan-deploy -N ""
+```
+
+Add `growistan-deploy.pub` to `/root/.ssh/authorized_keys` on the VPS, then in GitHub →
+Settings → Secrets and variables → Actions add `VPS_HOST`, `VPS_USER` (`root`),
+`VPS_SSH_KEY` (contents of `growistan-deploy`), and `VPS_KNOWN_HOSTS` (output of
+`ssh-keyscan -t ed25519 <VPS IP>`). Every push to `main` then runs `deploy/update.sh`.
+Delete the local private key file after saving it as a secret.
+
+## 7. Connect Claude
+
+See [CONNECT-TO-CLAUDE.md](CONNECT-TO-CLAUDE.md).

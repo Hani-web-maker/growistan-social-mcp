@@ -1,3 +1,17 @@
 # Design notes
 
-One note per component: problem, options, trade-offs, choice, sources.
+One note per component. Each cites the official docs it relies on; facts not yet confirmed
+against live docs are marked `VERIFY` in code and listed in [../VERIFY.md](../VERIFY.md).
+
+| Note                               | Component                                                   |
+| ---------------------------------- | ----------------------------------------------------------- |
+| [architecture.md](architecture.md) | Processes, data flow, deviations from the original plan     |
+| [security.md](security.md)         | Threat model and controls                                   |
+| [mcp-auth.md](mcp-auth.md)         | OAuth 2.1 authorization server for Claude, `/mcp` transport |
+| [data-model.md](data-model.md)     | Tables, tenant isolation, audit log                         |
+| [scheduler.md](scheduler.md)       | Postgres queue, exactly-once publishing, retries, reconcile |
+| [policy.md](policy.md)             | Autonomy levels, caps, approvals, kill switches             |
+| [rules.md](rules.md)               | Platform rules engine and validation                        |
+| [media.md](media.md)               | Import (URL/Drive/base64), SSRF guard, renditions, storage  |
+| [adapters.md](adapters.md)         | Facebook, Instagram, LinkedIn adapters; error classes       |
+| [tool-design.md](tool-design.md)   | MCP tool surface and conventions                            |

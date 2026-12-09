@@ -1,0 +1,52 @@
+name: Deploy
+
+# Deploys main to the VPS over SSH. Needs repository secrets:
+#   VPS_HOST         server IP or hostname
+#   VPS_USER         SSH user (root or a sudo user in the docker group)
+#   VPS_SSH_KEY      private key for that user (ed25519, deploy-only)
+#   VPS_KNOWN_HOSTS  output of `ssh-keyscan -t ed25519 <VPS_HOST>` (pins the host key)
+# The server keeps its own .env; no app secret passes through GitHub.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to deploy
+        default: main
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: production
+    steps:
+      - name: Check configuration
+        id: cfg
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          if [ -z "$HOST" ]; then echo "VPS_HOST secret not set: skipping deploy."; echo "skip=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Deploy over SSH
+        if: steps.cfg.outputs.skip != '1'
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USER_: ${{ secrets.VPS_USER }}
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN: ${{ secrets.VPS_KNOWN_HOSTS }}
+          REF: ${{ github.event.inputs.ref || github.sha }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          ssh -i ~/.ssh/deploy -o StrictHostKeyChecking=yes "$USER_@$HOST" \
+            "cd /opt/growistan-social-mcp && ./deploy/update.sh '$REF'"
+      - name: Public health check
+        if: steps.cfg.outputs.skip != '1'
+        run: curl -sf --retry 10 --retry-delay 6 --retry-all-errors https://social.growistan.com/health

@@ -1,0 +1,535 @@
+import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import type { Caller, Deps } from '../context.js';
+import {
+  audit,
+  findBrand,
+  getGlobalKill,
+  IdempotencyConflict,
+  listAudit,
+  listBrands,
+  setGlobalKill,
+  withIdempotency,
+} from '../db/repo.js';
+import { sha256Hex, stableStringify } from '../lib/crypto.js';
+import { ToolError } from '../lib/errors.js';
+import { formatLocal } from '../lib/time.js';
+import { PolicySchema } from '../policy/schema.js';
+import { compactRules, RULES, RULES_VERSION } from '../rules/platforms.js';
+import { createConnectLink, listAccountsView } from '../services/accounts.js';
+import {
+  brandView,
+  listBrandsView,
+  policyOf,
+  requireBrand,
+  setPaused,
+  setPolicy,
+  upsertBrand,
+  UpsertBrandInput,
+} from '../services/brands.js';
+import { importMedia, listMedia, MediaSourceSchema, prepareMedia } from '../services/media.js';
+import {
+  cancelPost,
+  CreatePostInput,
+  createPost,
+  getPost,
+  ListPostsInput,
+  listPosts,
+  retryTarget,
+  UpdatePostInput,
+  updatePost,
+  validatePost,
+} from '../services/posts.js';
+
+export const SERVER_INSTRUCTIONS = `Growistan Social: agency social media manager for many brands (Facebook Pages, Instagram, LinkedIn now; more platforms later).
+
+How to work:
+1. list_brands → pick the brand (id or slug). get_brand shows its voice, hashtags, time zone and policy.
+2. list_accounts(brand) shows connected accounts and health. If one is missing or needs reconnect, get_connect_link and give the link to the human.
+3. Media: import_media (Drive path like "Social/Photos", Drive file, public URL or base64) → media_id. prepare_media previews platform crops.
+4. validate_post first, then create_post with an idempotency_key. Times are brand-local unless you pass a timezone: when={type:"at", local:"2026-12-08T10:00"}.
+5. The server enforces each brand's policy (autonomy, caps, duplicates, banned words, kill switch). If a post needs approval, give the approval_url to a human. Never try to work around a block: follow the "fix" in the error.
+6. get_post shows status and live URLs per platform. Scheduled posts publish from the server even when no chat is open.
+Write tools accept dry_run:true (preview, no changes) and idempotency_key (the same call twice never posts twice).`;
+
+const brandArg = z.string().min(1).max(100).describe('Brand id (uuid) or slug, from list_brands.');
+const idem = z
+  .string()
+  .min(8)
+  .max(200)
+  .optional()
+  .describe(
+    'Unique key for this action; repeating the call with the same key returns the first result.',
+  );
+
+type Handler<S extends z.ZodTypeAny> = (args: z.infer<S>, caller: Caller) => Promise<unknown>;
+
+function ok(result: unknown): CallToolResult {
+  return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+}
+
+function fail(err: ToolError): CallToolResult {
+  return { isError: true, content: [{ type: 'text', text: JSON.stringify(err.toJSON()) }] };
+}
+
+export function buildMcpServer(deps: Deps, caller: Caller): McpServer {
+  const server = new McpServer(
+    { name: 'growistan-social', version: '0.1.0' },
+    { instructions: SERVER_INSTRUCTIONS, capabilities: { logging: {} } },
+  );
+
+  function tool<S extends z.ZodObject>(
+    name: string,
+    description: string,
+    schema: S,
+    hints: { readOnly?: boolean; destructive?: boolean; idempotent?: boolean },
+    handler: Handler<S>,
+  ): void {
+    server.registerTool(
+      name,
+      {
+        description,
+        inputSchema: schema,
+        annotations: {
+          readOnlyHint: hints.readOnly ?? false,
+          destructiveHint: hints.destructive ?? false,
+          idempotentHint: hints.idempotent ?? false,
+          openWorldHint: !hints.readOnly,
+        },
+      },
+      (async (args: z.infer<S>) => {
+        const log = deps.log.child({
+          tool: name,
+          req: caller.actor.requestId,
+          client: caller.actor.id,
+        });
+        try {
+          const a = args as Record<string, unknown>;
+          const key =
+            typeof a.idempotency_key === 'string' && name !== 'create_post' && !a.dry_run
+              ? a.idempotency_key
+              : undefined;
+          if (key) {
+            const { result, replayed } = await withIdempotency(
+              deps.db,
+              `${name}:${caller.actor.id}`,
+              key,
+              sha256Hex(stableStringify(a)),
+              () => handler(args, caller),
+            );
+            return ok(replayed ? { ...(result as object), idempotent_replay: true } : result);
+          }
+          return ok(await handler(args, caller));
+        } catch (err) {
+          if (err instanceof ToolError) return fail(err);
+          if (err instanceof IdempotencyConflict)
+            return fail(
+              new ToolError(
+                'idempotency_conflict',
+                err.message,
+                'Use a new idempotency_key for a different action.',
+              ),
+            );
+          log.error({ err }, 'tool failed');
+          return fail(
+            new ToolError(
+              'internal_error',
+              `Something went wrong on the server (request ${caller.actor.requestId ?? 'n/a'}).`,
+              'Try again in a minute; if it repeats, tell a Growistan admin and quote the request id.',
+            ),
+          );
+        }
+      }) as never,
+    );
+  }
+
+  // ---------------- brands ----------------
+
+  tool(
+    'list_brands',
+    'List the brands (clients) you can manage, with time zone, autonomy and pause state. Start here.',
+    z.object({}),
+    { readOnly: true },
+    () => listBrandsView(deps, caller),
+  );
+
+  tool(
+    'get_brand',
+    "Full brand details: profile (industry, location, services, website, phone), brand kit (colours, fonts, voice, do/don't words, default hashtags, CTA), posting slots and policy. Read this before writing captions.",
+    z.object({ brand: brandArg }),
+    { readOnly: true },
+    async (a) => brandView(await requireBrand(deps, caller, a.brand), true),
+  );
+
+  tool(
+    'upsert_brand',
+    'Create a brand (omit `brand`; needs slug, name, timezone) or update one (pass `brand`). Merges profile and brand_kit fields. New brands start with a safe policy (approve_first); loosening it needs human approval via set_policy.',
+    UpsertBrandInput,
+    {},
+    (a) => upsertBrand(deps, caller, a),
+  );
+
+  tool(
+    'list_accounts',
+    'Connected social accounts for a brand with health: token validity, days to expiry, last post, last error. Use account_id values as create_post targets when a brand has several accounts on one platform.',
+    z.object({ brand: brandArg }),
+    { readOnly: true },
+    (a) => listAccountsView(deps, caller, a.brand),
+  );
+
+  tool(
+    'get_connect_link',
+    'One-time URL (valid 24 h) for a human to connect an account: platform "facebook" (Pages + their linked Instagram), "instagram" (same as facebook), "linkedin" (personal profile) or "google_drive" (read-only Drive for media import). Give the link to the account owner; you cannot open it yourself.',
+    z.object({
+      brand: brandArg,
+      platform: z.enum(['facebook', 'instagram', 'linkedin', 'google_drive']),
+    }),
+    {},
+    (a) => createConnectLink(deps, caller, a.brand, a.platform),
+  );
+
+  // ---------------- media ----------------
+
+  tool(
+    'import_media',
+    'Import images/videos into the brand library. source: {type:"drive_folder", path:"Social/Photos", pick:"latest", limit:1} | {type:"drive_folder", folder_id} | {type:"drive_file", file_id} | {type:"url", url:"https://..."} | {type:"base64", data, filename}. Returns media_id, width, height, duration. Duplicates are detected and return the existing media_id.',
+    z.object({
+      brand: brandArg,
+      source: MediaSourceSchema,
+      tags: z.array(z.string().max(50)).max(20).optional(),
+      alt_text: z.string().max(1000).optional(),
+      idempotency_key: idem,
+    }),
+    { idempotent: true },
+    (a) => importMedia(deps, caller, a),
+  );
+
+  tool(
+    'list_media',
+    'Search the brand media library (newest first). Filters: tag, kind, unused (never used in a post). Paginate with cursor.',
+    z.object({
+      brand: brandArg,
+      tag: z.string().optional(),
+      kind: z.enum(['image', 'video']).optional(),
+      unused: z.boolean().optional(),
+      cursor: z.string().optional(),
+      limit: z.number().int().min(1).max(50).optional(),
+    }),
+    { readOnly: true },
+    (a) => listMedia(deps, caller, a),
+  );
+
+  tool(
+    'prepare_media',
+    'Create the platform-ready version of a media item (crop to allowed aspect ratio, resize, convert to JPEG, compress) and return a preview URL per platform, plus anything that cannot be fixed. Publishing does this automatically; call it to preview crops.',
+    z.object({
+      brand: brandArg,
+      media_id: z.string().uuid(),
+      platforms: z
+        .array(z.enum(['facebook', 'instagram', 'linkedin']))
+        .min(1)
+        .max(3),
+    }),
+    { idempotent: true },
+    (a) => prepareMedia(deps, caller, a),
+  );
+
+  // ---------------- posting ----------------
+
+  const postDescription = `targets: platform names or account_ids. per_platform: {instagram: {caption, hashtags, first_comment, alt_text}, facebook: {...}, linkedin: {...}}. when: {type:"now"} | {type:"at", local:"YYYY-MM-DDTHH:mm", timezone?} (brand zone by default) | {type:"next_slot"} | {type:"draft"}.`;
+
+  tool(
+    'validate_post',
+    `Check a post against each platform's rules and the brand policy without saving anything. Returns errors with exact fixes, auto-fixable media issues, and the outcome (publish / pending_approval / draft / blocked). ${postDescription}`,
+    CreatePostInput.omit({ idempotency_key: true, dry_run: true }),
+    { readOnly: true },
+    (a) => validatePost(deps, caller, { ...a, idempotency_key: undefined, dry_run: undefined }),
+  );
+
+  tool(
+    'create_post',
+    `Create, schedule or publish a post to one or more platforms. Always pass an idempotency_key. Outcome depends on the brand policy: full_auto → scheduled; approve_first/regulated → pending_approval with approval_url for a human; drafts_only → draft. ${postDescription}`,
+    CreatePostInput,
+    { idempotent: true },
+    (a) => createPost(deps, caller, a),
+  );
+
+  tool(
+    'update_post',
+    'Change a post that has not started publishing: caption, per_platform, media_ids, targets or when. Re-runs validation and policy; may require approval again.',
+    UpdatePostInput,
+    {},
+    (a) => updatePost(deps, caller, a),
+  );
+
+  tool(
+    'cancel_post',
+    'Cancel every not-yet-published target of a post. Already published targets are not deleted.',
+    z.object({
+      post_id: z.string().uuid(),
+      reason: z.string().max(500).optional(),
+      idempotency_key: idem,
+    }),
+    { destructive: true, idempotent: true },
+    (a) => cancelPost(deps, caller, a.post_id, a.reason),
+  );
+
+  tool(
+    'retry_post',
+    'Retry one failed, missed or needs_review target (target_id from get_post) now. For needs_review you must first check the platform and pass confirm_not_published: true.',
+    z.object({
+      target_id: z.string().uuid(),
+      confirm_not_published: z.boolean().optional(),
+      idempotency_key: idem,
+    }),
+    {},
+    (a) => retryTarget(deps, caller, a.target_id, a.confirm_not_published),
+  );
+
+  tool(
+    'list_posts',
+    'Content calendar for a brand: posts in a time range (default: last 7 days to next 30), with status per platform. Paginate with cursor.',
+    ListPostsInput,
+    { readOnly: true },
+    (a) => listPosts(deps, caller, a),
+  );
+
+  tool(
+    'get_post',
+    'One post: status per platform, live URLs, errors with fixes, approval_url if waiting.',
+    z.object({ post_id: z.string().uuid() }),
+    { readOnly: true },
+    (a) => getPost(deps, caller, a.post_id),
+  );
+
+  // ---------------- control ----------------
+
+  tool(
+    'get_policy',
+    'The brand policy the server enforces: autonomy, caps, spacing, duplicate window, banned words, disclaimers, regulated, can_delete, review replies.',
+    z.object({ brand: brandArg }),
+    { readOnly: true },
+    async (a) => {
+      const b = await requireBrand(deps, caller, a.brand);
+      return { brand_id: b.id, policy: policyOf(b) };
+    },
+  );
+
+  tool(
+    'set_policy',
+    'Change brand policy fields. Tightening (fewer posts, more banned words, less autonomy) applies at once. Loosening (more autonomy, higher caps, can_delete…) is NOT applied: it returns an approval_url for a human.',
+    z.object({
+      brand: brandArg,
+      policy: PolicySchema.partial(),
+      dry_run: z.boolean().optional(),
+      idempotency_key: idem,
+    }),
+    {},
+    (a) => setPolicy(deps, caller, a.brand, a.policy, a.dry_run),
+  );
+
+  tool(
+    'pause_brand',
+    'Stop all publishing for a brand immediately (scheduled posts wait). Use when something looks wrong.',
+    z.object({ brand: brandArg, reason: z.string().max(500) }),
+    { idempotent: true },
+    (a) => setPaused(deps, caller, a.brand, true, a.reason),
+  );
+
+  tool(
+    'resume_brand',
+    'Resume publishing for a brand you paused. A brand paused by a human can only be resumed by a human.',
+    z.object({ brand: brandArg }),
+    { idempotent: true },
+    (a) => setPaused(deps, caller, a.brand, false),
+  );
+
+  tool(
+    'engage_kill_switch',
+    'Emergency stop for ALL brands: nothing publishes until a Growistan admin turns it off on the server. You can turn it on but never off.',
+    z.object({ reason: z.string().min(5).max(500) }),
+    { destructive: true, idempotent: true },
+    async (a) => {
+      await setGlobalKill(
+        deps.db,
+        true,
+        `claude:${caller.actor.email ?? caller.actor.id}`,
+        a.reason,
+      );
+      await audit(deps.db, {
+        actor: caller.actor,
+        action: 'kill_switch.on',
+        result: 'ok',
+        detail: { reason: a.reason },
+      });
+      return {
+        global_kill_switch: true,
+        message:
+          'All publishing is stopped. An admin must run `pnpm admin kill-switch off` on the server to resume.',
+      };
+    },
+  );
+
+  tool(
+    'get_activity_log',
+    'Audit trail for a brand (or all brands): who did what, when, and the result, including blocked actions and publish failures. Newest first; paginate with cursor.',
+    z.object({
+      brand: brandArg.optional(),
+      since: z.string().optional().describe('ISO time; default 24 h ago.'),
+      until: z.string().optional(),
+      cursor: z.string().optional(),
+      limit: z.number().int().min(1).max(100).default(30),
+    }),
+    { readOnly: true },
+    async (a) => {
+      const brand = a.brand ? await requireBrand(deps, caller, a.brand) : null;
+      if (!brand && caller.brandAccess !== 'all')
+        throw new ToolError('brand_required', 'Pass a brand.', 'Call list_brands.');
+      const now = deps.now();
+      const since = a.since ? new Date(a.since) : new Date(now.getTime() - 86_400_000);
+      const until = a.until ? new Date(a.until) : new Date(now.getTime() + 60_000);
+      if (Number.isNaN(since.getTime()) || Number.isNaN(until.getTime()))
+        throw new ToolError(
+          'invalid_time',
+          'since/until must be ISO times.',
+          'e.g. 2026-12-01T00:00:00Z',
+        );
+      const rows = await listAudit(
+        deps.db,
+        brand?.id ?? null,
+        since,
+        until,
+        a.cursor ? Number(a.cursor) : null,
+        a.limit + 1,
+      );
+      const page = rows.slice(0, a.limit);
+      const tz = brand?.timezone ?? 'UTC';
+      const kill = await getGlobalKill(deps.db, deps.cfg.GLOBAL_KILL_SWITCH);
+      return {
+        global_kill_switch: kill.on,
+        entries: page.map((r) => ({
+          at: formatLocal(r.at, tz),
+          actor: r.actor,
+          action: r.action,
+          target: r.target,
+          result: r.result,
+          detail: r.detail,
+        })),
+        summary: page.reduce<Record<string, number>>(
+          (acc, r) => ({ ...acc, [r.result]: (acc[r.result] ?? 0) + 1 }),
+          {},
+        ),
+        next_cursor: rows.length > a.limit ? String(page[page.length - 1]!.id) : null,
+      };
+    },
+  );
+
+  // ---------------- resources ----------------
+
+  server.registerResource(
+    'platform-rules',
+    'rules://platforms',
+    {
+      title: 'Platform rules',
+      description: `Caption/hashtag/media limits per platform, with sources (rules version ${RULES_VERSION}).`,
+      mimeType: 'application/json',
+    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'application/json',
+          text: JSON.stringify({ version: RULES_VERSION, rules: RULES }),
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    'brand-kit',
+    new ResourceTemplate('brand://{slug}/kit', {
+      list: async () => ({
+        resources: (await listBrands(deps.db, caller.brandAccess)).map((b) => ({
+          uri: `brand://${b.slug}/kit`,
+          name: `${b.name} brand kit`,
+          mimeType: 'application/json',
+        })),
+      }),
+    }),
+    {
+      title: 'Brand kit',
+      description: "Voice, colours, fonts, hashtags, do/don't words for a brand.",
+      mimeType: 'application/json',
+    },
+    async (uri, vars) => {
+      const b = await findBrand(deps.db, String(vars.slug));
+      if (!b || (caller.brandAccess !== 'all' && !caller.brandAccess.includes(b.id)))
+        throw new Error('Brand not found');
+      return {
+        contents: [
+          {
+            uri: uri.href,
+            mimeType: 'application/json',
+            text: JSON.stringify({
+              name: b.name,
+              profile: b.profile,
+              brand_kit: b.brand_kit,
+              timezone: b.timezone,
+            }),
+          },
+        ],
+      };
+    },
+  );
+
+  // ---------------- prompts ----------------
+
+  server.registerPrompt(
+    'daily_posting_run',
+    {
+      description:
+        "Daily run for one brand: check accounts, pick media, write and schedule today's posts.",
+      argsSchema: { brand: z.string() },
+    },
+    ({ brand }) => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `Run today's social posting for brand "${brand}":
+1. get_brand and list_accounts; if any account is unhealthy, stop and report the connect link needed.
+2. list_posts for today and tomorrow; do not double-post.
+3. Pick unused media (list_media unused:true, or import_media from the brand Drive folder).
+4. Write captions in the brand voice, per platform (Instagram: hashtags, no links; LinkedIn: professional; Facebook: conversational, link allowed).
+5. validate_post, then create_post with when={type:"next_slot"} and an idempotency_key like "${brand}-<date>-<n>".
+6. Report what was scheduled (scheduled_local) and any approval_url a human must open.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'plan_week',
+    {
+      description: 'Plan a week of posts for a brand and create them as drafts or scheduled posts.',
+      argsSchema: { brand: z.string(), week_start: z.string().describe('YYYY-MM-DD') },
+    },
+    ({ brand, week_start }) => ({
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text: `Plan a week of social posts for "${brand}" starting ${week_start}. Read get_brand (voice, services, policy caps) and list_posts for that week first. Propose a mix (educational, project showcase, offer, behind the scenes), respect max_posts_per_day, then create each post with validate_post → create_post using when={type:"at", local:...} in the brand time zone and a unique idempotency_key. Summarise the calendar at the end.`,
+          },
+        },
+      ],
+    }),
+  );
+
+  void compactRules;
+  return server;
+}

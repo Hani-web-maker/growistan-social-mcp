@@ -1,0 +1,59 @@
+{
+  "name": "growistan-social-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@10.28.0",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && mkdir -p dist/db && cp -r src/db/migrations dist/db/",
+    "start": "node dist/main.js",
+    "start:worker": "node dist/worker-main.js",
+    "dev": "tsx watch src/main.ts",
+    "migrate": "node dist/db/migrate-cli.js",
+    "admin": "node dist/admin-cli.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:unit": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "coverage": "vitest run --coverage",
+    "verify:report": "tsx scripts/verify-report.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "express": "^5.3.0",
+    "ioredis": "^6.1.1",
+    "luxon": "^3.7.2",
+    "nodemailer": "^10.6.4",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "rate-limiter-flexible": "^11.7.1",
+    "sharp": "^0.35.6",
+    "undici": "^8.14.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/express": "^5.0.6",
+    "@types/luxon": "^3.7.6",
+    "@types/node": "^22.20.7",
+    "@types/nodemailer": "^8.0.2",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.2.1",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.2",
+    "supertest": "^7.3.2",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,140 @@
+/**
+ * The adapter contract every platform implements.
+ *
+ * Exactly-once support: before the irreversible call (the one that makes a post visible),
+ * an adapter saves a checkpoint `{ publish_call_at }`. If the worker crashes, `reconcile`
+ * uses the checkpoint: no marker → definitely not published (safe to retry); marker plus a
+ * remote id → published; marker but no proof → the adapter searches the platform, and if it
+ * still cannot tell, returns `unknown` so a human decides (we never risk a double post).
+ *
+ * validate lives in src/rules (data-driven); getMetrics/listComments/reply arrive in Phase 3.
+ */
+
+export type FetchFn = typeof fetch;
+
+export interface PublishAccount {
+  id: string;
+  remoteId: string;
+  token: string;
+  meta: Record<string, unknown>;
+}
+
+export interface PublishMediaItem {
+  mediaId: string;
+  /** Public HTTPS URL of the platform rendition (Instagram fetches from here). */
+  url: string;
+  mime: string;
+  width: number;
+  height: number;
+  load: () => Promise<Buffer>;
+}
+
+export interface PublishContent {
+  caption: string;
+  title?: string;
+  link?: string;
+  first_comment?: string;
+  alt_text?: string;
+}
+
+export interface PublishRequest {
+  account: PublishAccount;
+  content: PublishContent;
+  media: PublishMediaItem[];
+  checkpoint: Record<string, unknown>;
+  saveCheckpoint: (patch: Record<string, unknown>) => Promise<void>;
+  attemptStartedAt: Date;
+  sleep: (ms: number) => Promise<void>;
+}
+
+export interface PublishResult {
+  remoteId: string;
+  url?: string;
+  warnings?: string[];
+}
+
+export type ReconcileResult =
+  | { state: 'published'; result: PublishResult }
+  | { state: 'not_published' }
+  | { state: 'unknown'; reason: string };
+
+export type HealthResult = { ok: true } | { ok: false; needsReconnect: boolean; message: string };
+
+export interface PlatformAdapter {
+  readonly platform: string;
+  publish(req: PublishRequest): Promise<PublishResult>;
+  reconcile(req: PublishRequest): Promise<ReconcileResult>;
+  delete?(account: PublishAccount, remoteId: string): Promise<void>;
+  checkHealth?(account: PublishAccount): Promise<HealthResult>;
+}
+
+export type AdapterErrorKind =
+  | 'retryable' // network, 5xx, timeouts: retry at 2, 10, 30 min
+  | 'rate_limited' // platform throttling: retry after retryAfterMs
+  | 'defer' // not ready yet (e.g. IG still processing): check again soon, no attempt used
+  | 'auth' // token expired/revoked: account needs reconnect, no retry
+  | 'permission' // missing permission/role: account needs reconnect, no retry
+  | 'invalid'; // the content was rejected: no retry, fix the post
+
+export class AdapterError extends Error {
+  constructor(
+    readonly kind: AdapterErrorKind,
+    message: string,
+    readonly fix: string,
+    readonly retryAfterMs?: number,
+    readonly code?: string,
+  ) {
+    super(message);
+    this.name = 'AdapterError';
+  }
+
+  get retryable(): boolean {
+    return this.kind === 'retryable' || this.kind === 'rate_limited' || this.kind === 'defer';
+  }
+
+  get needsReconnect(): boolean {
+    return this.kind === 'auth' || this.kind === 'permission';
+  }
+}
+
+export async function readJson(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    return { raw: text.slice(0, 500) };
+  }
+}
+
+/** Wrap a fetch so network failures become retryable AdapterErrors. */
+export async function call(
+  fetchFn: FetchFn,
+  input: string | URL,
+  init: RequestInit | undefined,
+  what: string,
+): Promise<Response> {
+  try {
+    return await fetchFn(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(60_000) });
+  } catch (err) {
+    throw new AdapterError(
+      'retryable',
+      `${what}: network error (${(err as Error).message}).`,
+      'Will retry automatically.',
+    );
+  }
+}
+
+export function httpKind(status: number): AdapterErrorKind {
+  if (status === 401) return 'auth';
+  if (status === 403) return 'permission';
+  if (status === 429) return 'rate_limited';
+  if (status === 408 || status >= 500) return 'retryable';
+  return 'invalid';
+}
+
+/** Caption comparison used when reconciling (platforms may trim or normalise whitespace). */
+export function sameText(a: string | undefined, b: string): boolean {
+  const n = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim();
+  return a !== undefined && n(a) === n(b);
+}
