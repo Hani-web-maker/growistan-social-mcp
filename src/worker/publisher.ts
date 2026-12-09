@@ -49,6 +49,22 @@ export const MISSED_AFTER_MS = 6 * 3_600_000;
 export const LEASE_MS = 10 * 60_000;
 /** The RLS principal of the worker; with gsm_worker it only ever sees one brand at a time. */
 export const WORKER_PRINCIPAL = 'system:worker';
+
+/** Per-target fields handed to adapters when set (privacy, interactions and call_to_action are per platform). */
+const OPTIONAL_CONTENT = [
+  'title',
+  'link',
+  'first_comment',
+  'alt_text',
+  'privacy',
+  'interactions',
+  'call_to_action',
+] as const;
+
+/** The listed keys of `o` that hold a value (empty strings and nulls are left out). */
+function present<K extends string>(o: Partial<Record<K, unknown>>, keys: readonly K[]) {
+  return Object.fromEntries(keys.filter((k) => o[k]).map((k) => [k, o[k]]));
+}
 const PAUSE_RECHECK_MS = 60_000;
 
 class LeaseLost extends Error {}
@@ -160,15 +176,7 @@ export class Publisher {
       },
       content: {
         caption: t.content.caption,
-        ...(t.content.title ? { title: t.content.title } : {}),
-        ...(t.content.link ? { link: t.content.link } : {}),
-        ...(t.content.first_comment ? { first_comment: t.content.first_comment } : {}),
-        ...(t.content.alt_text ? { alt_text: t.content.alt_text } : {}),
-        ...(t.content.privacy
-          ? { privacy: t.content.privacy as NonNullable<PublishContent['privacy']> }
-          : {}),
-        ...(t.content.interactions ? { interactions: t.content.interactions } : {}),
-        ...(t.content.call_to_action ? { call_to_action: t.content.call_to_action } : {}),
+        ...(present(t.content, OPTIONAL_CONTENT) as Partial<PublishContent>),
         ...(items[0]?.kind === 'video'
           ? { format: videoRulesForPost(t.platform, t.content.format, items.length).format }
           : {}),
